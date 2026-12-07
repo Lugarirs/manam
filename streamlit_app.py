@@ -79,15 +79,35 @@ def goto(page: str, **ctx):
 def show_flash():
     kind, msg = st.session_state.pop("flash", (None, None))
     if kind == "match":
-        st.balloons(); st.success(msg)
+        st.balloons()
+        st.success(msg)
     elif kind == "error":
         st.error(msg)
     elif kind == "info":
         st.info(msg)
 
 
+def _quick_login(email: str, password: str = "password123"):
+    with st.spinner(f"Signing in as {email}…"):
+        data, err = api("POST", "/login", auth=False, json={"email": email, "password": password})
+    if err:
+        st.error(err)
+    else:
+        st.session_state["token"] = data["token"]
+        st.rerun()
+
+
 P_DISCOVER, P_MATCHED, P_IDEAS, P_SAFE = "💘  Discover", "💞  Matched", "🗓️  Date ideas", "🛡️  Safe dates"
 P_VALUES, P_FACE, P_AI, P_CONCIERGE = "📝  My values", "🪞  Face match", "✨  AI help", "💬  AI Concierge"
+
+DIM_PRETTY = {
+    "family": "Family plans",
+    "finances": "Attitude to money",
+    "lifestyle": "Lifestyle",
+    "beliefs": "Beliefs & values",
+    "ambition": "Ambition & career",
+    "communication": "Communication",
+}
 
 
 # ------------------------------------------------------------------ landing + auth
@@ -100,6 +120,16 @@ def landing():
     c2.markdown(ui.feature_card("🛡️", "Safe dates", "Share your date with people you trust and get check-in alerts."), unsafe_allow_html=True)
     c3.markdown(ui.feature_card("🗓️", "Date ideas", "Places and events picked for the two of you."), unsafe_allow_html=True)
     st.write("")
+
+    # Fast presenter switcher for live demos
+    with st.container(border=True):
+        st.caption("🎤 **Live Demo Quick-Login** (1-click switch between seeded Chennai profiles)")
+        d1, d2 = st.columns(2)
+        if d1.button("👩 Log in as Kayalvizhi (26, Chennai)", key="demo_login_1", use_container_width=True):
+            _quick_login("kayalvizhi@example.com")
+        if d2.button("👨 Log in as Vetri (28, Chennai)", key="demo_login_2", use_container_width=True):
+            _quick_login("vetri@example.com")
+
     tab_login, tab_signup = st.tabs(["Log in", "Create account"])
     with tab_login:
         with st.form("login"):
@@ -111,7 +141,8 @@ def landing():
                 if err:
                     st.error(err)
                 else:
-                    st.session_state["token"] = data["token"]; st.rerun()
+                    st.session_state["token"] = data["token"]
+                    st.rerun()
     with tab_signup:
         with st.expander("📜 Terms of Use (18+ Only)"):
             st.markdown(
@@ -150,7 +181,8 @@ def landing():
                     if err:
                         st.error(err)
                     else:
-                        st.session_state["token"] = data["token"]; st.rerun()
+                        st.session_state["token"] = data["token"]
+                        st.rerun()
 
 
 # ------------------------------------------------------------------ public tracker (for trusted contacts)
@@ -245,13 +277,24 @@ def discover_page(me):
     for m in data or []:
         html(ui.profile_card(m["name"], m["age"], m["city"], m["score"], m["user_id"], m["reasons"], m["friction"],
                              m.get("resemblance"), m["dimension_scores"]))
+        dim_scores = m.get("dimension_scores") or {}
+        if dim_scores:
+            with st.expander("📊 6-Dimension Values Breakdown"):
+                cols = st.columns(2)
+                for idx, (dim_key, val) in enumerate(dim_scores.items()):
+                    label = DIM_PRETTY.get(dim_key, dim_key.title())
+                    with cols[idx % 2]:
+                        st.caption(f"**{label}**: {val:.0f}%")
+                        st.progress(max(0.0, min(1.0, float(val) / 100.0)))
         b1, b2, _ = st.columns([1, 1, 2])
         if m["liked"]:
             b1.button("💚 Liked", key=f"liked_{m['user_id']}", disabled=True)
         elif b1.button("💚 Like", key=f"like_{m['user_id']}", type="primary"):
-            do_swipe(m["user_id"], m["name"], "like"); st.rerun()
+            do_swipe(m["user_id"], m["name"], "like")
+            st.rerun()
         if b2.button("✖ Pass", key=f"pass_{m['user_id']}"):
-            do_swipe(m["user_id"], m["name"], "pass"); st.rerun()
+            do_swipe(m["user_id"], m["name"], "pass")
+            st.rerun()
         ai_panel(m["user_id"], me, "feed")
 
 
@@ -262,13 +305,39 @@ def matched_page(me):
         st.error(err)
     elif not data:
         st.info("No mutual matches yet. Like a few people on Discover.")
+
+    openers_store = st.session_state.setdefault("sent_openers", {})
+    ai_store = st.session_state.get("ai_results", {})
+
     for c in data or []:
-        html(ui.profile_card(c["name"], c["age"], c["city"], c["score"], c["user_id"], c["reasons"], (),
+        uid = c["user_id"]
+        html(ui.profile_card(c["name"], c["age"], c["city"], c["score"], uid, c["reasons"], (),
                              None, None, ribbon="💞 It's a match", extra_line=f"matched {c['matched_at'][:10]}"))
-        b1, b2, _ = st.columns([1, 1, 1])
-        b1.button("🗓️ Date ideas", key=f"ci_{c['user_id']}", on_click=goto, args=(P_IDEAS,), kwargs={"match_id": c["user_id"]})
-        b2.button("🛡️ Plan safely", key=f"cs_{c['user_id']}", on_click=goto, args=(P_SAFE,), kwargs={"match_id": c["user_id"]})
-        ai_panel(c["user_id"], me, "conn")
+        b1, b2, b3 = st.columns([1, 1, 1])
+        b1.button("🗓️ Date ideas", key=f"ci_{uid}", on_click=goto, args=(P_IDEAS,), kwargs={"match_id": uid})
+        b2.button("🛡️ Plan safely", key=f"cs_{uid}", on_click=goto, args=(P_SAFE,), kwargs={"match_id": uid})
+        if b3.button("💌 Say hello", key=f"sayhi_{uid}"):
+            st.session_state[f"chat_open_{uid}"] = not st.session_state.get(f"chat_open_{uid}", False)
+
+        if st.session_state.get(f"chat_open_{uid}"):
+            with st.container(border=True):
+                st.caption(f"Send a values-based opener to **{c['name']}**")
+                cached_ai = ai_store.get(uid)
+                if cached_ai and cached_ai.get("icebreakers"):
+                    st.caption("Tap an AI icebreaker to fill your message:")
+                    for idx, line in enumerate(cached_ai["icebreakers"]):
+                        if st.button(f"✨ {line}", key=f"use_ice_{uid}_{idx}"):
+                            st.session_state[f"draft_msg_{uid}"] = line
+                for sent_txt in openers_store.get(uid, []):
+                    st.chat_message("user").write(sent_txt)
+                draft = st.text_input("Your message", key=f"draft_msg_{uid}",
+                                      placeholder=f"Hi {c['name']}, loved our alignment on {c['reasons'][0].lower() if c['reasons'] else 'values'}!")
+                if st.button("Send opener", key=f"send_opener_{uid}", type="primary", disabled=not draft.strip()):
+                    openers_store.setdefault(uid, []).append(draft.strip())
+                    st.session_state[f"draft_msg_{uid}"] = ""
+                    st.rerun()
+
+        ai_panel(uid, me, "conn")
 
 
 # ------------------------------------------------------------------ date ideas
@@ -291,7 +360,8 @@ def ideas_page(me):
         params["match_id"] = match_id
     data, err = api("GET", "/suggestions", params=params)
     if err:
-        st.error(err); return
+        st.error(err)
+        return
     st.caption(data.get("note", ""))
     if data.get("events"):
         st.subheader("🎉 Happening around now")
@@ -377,15 +447,31 @@ def safety_page(me):
             if x["status"] == "planned":
                 a, b, _ = st.columns([2, 1, 1])
                 if a.button("▶ I've met them. Start", key=f"start_{i}", type="primary"):
-                    _, e = api("POST", f"/safety/dates/{i}/start"); st.error(e) if e else st.rerun()
+                    _, e = api("POST", f"/safety/dates/{i}/start")
+                    if e:
+                        st.error(e)
+                    else:
+                        st.rerun()
                 if b.button("Cancel", key=f"cancel_{i}"):
-                    _, e = api("POST", f"/safety/dates/{i}/cancel"); st.error(e) if e else st.rerun()
+                    _, e = api("POST", f"/safety/dates/{i}/cancel")
+                    if e:
+                        st.error(e)
+                    else:
+                        st.rerun()
             elif x["status"] == "active":
                 a, b, c = st.columns(3)
                 if a.button("⏱ Check in (+30 min)", key=f"chk_{i}"):
-                    _, e = api("POST", f"/safety/dates/{i}/checkin", json={"extend_minutes": 30}); st.error(e) if e else st.rerun()
+                    _, e = api("POST", f"/safety/dates/{i}/checkin", json={"extend_minutes": 30})
+                    if e:
+                        st.error(e)
+                    else:
+                        st.rerun()
                 if b.button("🟢 I'm safe", key=f"safe_{i}", type="primary"):
-                    _, e = api("POST", f"/safety/dates/{i}/safe"); st.error(e) if e else st.rerun()
+                    _, e = api("POST", f"/safety/dates/{i}/safe")
+                    if e:
+                        st.error(e)
+                    else:
+                        st.rerun()
                 if st.session_state.get(f"sos_pending_{i}"):
                     st.error("Send an SOS to your trusted contacts now?")
                     y, n = st.columns(2)
@@ -400,14 +486,24 @@ def safety_page(me):
                                        "Your contacts were NOT messaged automatically (alerts aren't set up). "
                                        "Call 112 and share your tracker link now."))
                     if n.button("No, cancel", key=f"sos_no_{i}"):
-                        st.session_state.pop(f"sos_pending_{i}", None); st.rerun()
+                        st.session_state.pop(f"sos_pending_{i}", None)
+                        st.rerun()
                 elif c.button("🆘 SOS", key=f"sos_{i}"):
-                    st.session_state[f"sos_pending_{i}"] = True; st.rerun()
+                    st.session_state[f"sos_pending_{i}"] = True
+                    st.rerun()
             elif x["status"] == "alert":
                 if st.button("🟢 I'm safe now", key=f"safe_{i}", type="primary"):
-                    _, e = api("POST", f"/safety/dates/{i}/safe"); st.error(e) if e else st.rerun()
+                    _, e = api("POST", f"/safety/dates/{i}/safe")
+                    if e:
+                        st.error(e)
+                    else:
+                        st.rerun()
+            tlink = x.get("tracker_link", "")
             st.caption("Tracker link for your trusted people:")
-            st.code(x["tracker_link"], language=None)
+            st.code(tlink, language=None)
+            if "track=" in tlink:
+                tok = tlink.split("track=", 1)[1].split("&", 1)[0]
+                st.link_button("👁️ Open Trusted Contact Live View", f"?track={tok}")
         if past:
             with st.expander(f"Past dates ({len(past)})"):
                 for x in past:
@@ -419,7 +515,11 @@ def safety_page(me):
             a, b = st.columns([4, 1])
             a.write(f"**{c['name']}** · {c['email'] or ''} {c['phone'] or ''}")
             if b.button("Remove", key=f"delc_{c['id']}"):
-                _, e = api("DELETE", f"/safety/contacts/{c['id']}"); st.error(e) if e else st.rerun()
+                _, e = api("DELETE", f"/safety/contacts/{c['id']}")
+                if e:
+                    st.error(e)
+                else:
+                    st.rerun()
         with st.form("add_contact", clear_on_submit=True):
             name = st.text_input("Name")
             c1, c2 = st.columns(2)
@@ -431,7 +531,10 @@ def safety_page(me):
                     st.error("Please confirm they agree to be contacted.")
                 else:
                     _, e = api("POST", "/safety/contacts", json={"name": name, "email": email or None, "phone": phone or None})
-                    st.error(e) if e else st.rerun()
+                    if e:
+                        st.error(e)
+                    else:
+                        st.rerun()
 
     with t_tips:
         for tip in (info or {}).get("tips", []):
@@ -448,7 +551,8 @@ def values_page(me):
     try:
         qdata = load_questions()
     except Exception:
-        st.error("Could not load questions from the server."); return
+        st.error("Could not load questions from the server.")
+        return
     saved, saved_imp = me.get("answers", {}), me.get("importance", {})
     new_answers, new_importance = {}, {}
     dims = qdata["dimensions"]
@@ -469,7 +573,10 @@ def values_page(me):
                     new_answers[q["id"]] = st.radio(q["text"], opts, index=idx, key=q["id"], horizontal=True)
     if st.button("💾 Save my answers", type="primary"):
         data, err = api("PUT", "/me/answers", json={"answers": new_answers, "importance": new_importance})
-        st.error(err) if err else st.success(f"Saved {data['answered']}/{data['total']} answers. Head to Discover!")
+        if err:
+            st.error(err)
+        else:
+            st.success(f"Saved {data['answered']}/{data['total']} answers. Head to Discover!")
 
 
 # ------------------------------------------------------------------ face + AI settings
@@ -483,11 +590,16 @@ def face_page(me):
                     "- You can delete your face data at any time. That withdraws your consent immediately.")
     status, err = api("GET", "/me/face")
     if err:
-        st.error(err); return
+        st.error(err)
+        return
     if status["enrolled"]:
         st.success(f"Face resemblance is ON (since {status['consent_at'][:10]}).")
         if st.button("Delete my face data and turn off"):
-            _, err = api("DELETE", "/me/face"); st.error(err) if err else st.rerun()
+            _, err = api("DELETE", "/me/face")
+            if err:
+                st.error(err)
+            else:
+                st.rerun()
         st.divider()
         st.caption("Want to replace your photo? Upload a new one below.")
     consent = st.checkbox("I consent to my face photo being processed to compute a resemblance fingerprint, "
@@ -500,13 +612,15 @@ def face_page(me):
         if err:
             st.error(err)
         else:
-            st.success("Done. Your photo was not stored."); st.rerun()
+            st.success("Done. Your photo was not stored.")
+            st.rerun()
 
 
 def ai_page(me):
     html(ui.hero("AI help", "A friendly coach for your matches", mini=True))
     if not me.get("ai_available"):
-        st.info("The AI helper isn't set up on this server yet."); return
+        st.info("The AI helper isn't set up on this server yet.")
+        return
     st.markdown("An AI coach can explain **why you matched**, suggest **things to explore together**, and for mutual "
                 "matches, offer **conversation starters**.")
     with st.expander("What is shared with the AI provider?"):
@@ -517,11 +631,19 @@ def ai_page(me):
     if me.get("ai_opt_in"):
         st.success("AI help is ON.")
         if st.button("Turn off and delete saved suggestions"):
-            _, err = api("PUT", "/me/ai", json={"enabled": False}); st.error(err) if err else st.rerun()
+            _, err = api("PUT", "/me/ai", json={"enabled": False})
+            if err:
+                st.error(err)
+            else:
+                st.rerun()
     else:
         agree = st.checkbox("I agree to anonymous values answers being sent to an AI provider to generate suggestions.")
         if st.button("Turn on AI help", type="primary", disabled=not agree):
-            _, err = api("PUT", "/me/ai", json={"enabled": True}); st.error(err) if err else st.rerun()
+            _, err = api("PUT", "/me/ai", json={"enabled": True})
+            if err:
+                st.error(err)
+            else:
+                st.rerun()
 
 
 def concierge_page(me):
@@ -534,20 +656,50 @@ def concierge_page(me):
         return
 
     sid = st.session_state.setdefault("adk_session_id", f"u{me['id']}_chat")
-    history = st.session_state.setdefault("adk_messages", [
-        {"role": "assistant", "content": "Hi! I can help you answer your values questions through a quick chat, suggest safe public date spots in your city, or talk through differences with a match. What would you like to do?"}
-    ])
+    default_greeting = (
+        "Hi! I can help you update your values answers via chat, recommend verified safe public date spots "
+        "in your city, or talk through compatibility differences with a match. Try one of the quick prompts below or type your own!"
+    )
+    history = st.session_state.setdefault("adk_messages", [{"role": "assistant", "content": default_greeting}])
+
+    # One-click stage prompts for live presentations
+    with st.expander("⚡ Stage Demo Prompts (1-click to run ADK tools)", expanded=True):
+        c1, c2 = st.columns(2)
+        if c1.button("🧭 Update my values via chat", key="adk_chip_1", use_container_width=True):
+            st.session_state["pending_adk_prompt"] = (
+                "I prefer quiet weekends at home, I'm a strict vegetarian, and saving money is very important to me. "
+                "Can you map these to my values profile and save them?"
+            )
+            st.rerun()
+        if c2.button("📍 Safe vegetarian date in Chennai", key="adk_chip_2", use_container_width=True):
+            st.session_state["pending_adk_prompt"] = (
+                "Suggest 3 safe, public first-date spots in Chennai for two people who enjoy quiet conversations and vegetarian food."
+            )
+            st.rerun()
+        c3, c4 = st.columns(2)
+        if c3.button("⚖️ Coach me on match friction", key="adk_chip_3", use_container_width=True):
+            st.session_state["pending_adk_prompt"] = (
+                "If I match 85% with someone on family and finances, but we differ on weekend social energy (introvert vs extrovert), "
+                "how should we navigate that on a first date?"
+            )
+            st.rerun()
+        if c4.button("🗑️ Reset conversation", key="adk_reset", use_container_width=True):
+            st.session_state["adk_session_id"] = f"u{me['id']}_chat_{int(datetime.now().timestamp())}"
+            st.session_state["adk_messages"] = [{"role": "assistant", "content": default_greeting}]
+            st.rerun()
 
     for msg in history:
         with st.chat_message(msg["role"]):
             st.markdown(msg["content"])
 
-    if prompt := st.chat_input("Ask for date ideas, or say 'Help me set up my values'..."):
+    typed = st.chat_input("Ask for date ideas, or say 'Help me set up my values'...")
+    prompt = st.session_state.pop("pending_adk_prompt", None) or typed
+    if prompt:
         history.append({"role": "user", "content": prompt})
         with st.chat_message("user"):
             st.markdown(prompt)
         with st.chat_message("assistant"):
-            with st.spinner("Thinking…"):
+            with st.spinner("Running ADK Concierge…"):
                 data, err = api("POST", "/ai/chat", json={"message": prompt, "session_id": sid})
             reply = f"⚠️ {err}" if err else data["reply"]
             st.markdown(reply)
@@ -571,9 +723,11 @@ def main():
     if isinstance(track, list):
         track = track[0] if track else None
     if track:
-        track_page(track); return
+        track_page(track)
+        return
     if not st.session_state.get("token"):
-        landing(); return
+        landing()
+        return
     me, err = api("GET", "/me")
     if err:
         st.error(err)
@@ -596,7 +750,8 @@ def main():
         st.progress(me["answered"] / me["total"])
         page = st.radio("Menu", list(pages), key="nav", label_visibility="collapsed")
         if st.button("Log out"):
-            st.session_state.pop("token", None); st.rerun()
+            st.session_state.pop("token", None)
+            st.rerun()
     pages[page](me)
 
 
