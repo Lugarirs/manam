@@ -4,10 +4,19 @@ Run:  uvicorn main:app --reload
 Docs: http://127.0.0.1:8000/docs
 """
 from __future__ import annotations
-import envfile  # noqa: F401  (loads .env before anything reads settings)
-import logging, os, threading, time
+
+try:
+    import envfile  # noqa: F401  (loads .env locally if present; safely skipped on Render)
+except ImportError:
+    pass
+
+import json
+import logging
+import os
+import sqlite3
+import threading
+import time
 from datetime import datetime, timezone
-import json, sqlite3
 from typing import Dict, List, Optional, Union
 
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, UploadFile
@@ -18,22 +27,35 @@ from pydantic import BaseModel, EmailStr, Field
 import ai_assistant
 import ai_service
 import db
-import manam_agent
-import notifier
-import safety_service
-import venues
 import face
 import face_service
+import notifier
+import safety_service
 import service
-from compatibility import QUESTIONS, DIMENSIONS, DIMENSION_LABELS
+import venues
+from compatibility import DIMENSION_LABELS, DIMENSIONS, QUESTIONS
 
-app = FastAPI(title="Values-based Dating App API", version="0.1.0")
-app.add_middleware(CORSMiddleware, allow_origins=["*"],  # tighten in production
-                   allow_methods=["*"], allow_headers=["*"])
+try:
+    import manam_agent
+except ImportError:
+    manam_agent = None  # Optional Google ADK concierge; app still runs without it
+
+app = FastAPI(title="Values-based Dating App API", version="0.2.0")
+
+_cors_origins = [o.strip() for o in os.environ.get("CORS_ORIGINS", "*").split(",") if o.strip()]
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=_cors_origins,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
 bearer = HTTPBearer(auto_error=False)
 
-
 _worker_started = False
+
+
+def _adk_ready() -> bool:
+    return bool(manam_agent is not None and manam_agent.is_available())
 
 
 def _safety_loop():
@@ -52,6 +74,17 @@ def _safety_loop():
 def _startup():
     global _worker_started
     db.init_db()
+
+    # Populate demo accounts automatically when Render starts with an empty SQLite database
+    if os.environ.get("AUTO_SEED", "1") == "1":
+        try:
+            with db.conn() as c:
+                user_count = c.execute("SELECT COUNT(*) FROM users").fetchone()[0]
+            if user_count == 0:
+                import seed  # noqa: F401
+        except Exception:
+            logging.getLogger("startup").exception("Auto-seed skipped due to error")
+
     if os.environ.get("SAFETY_WORKER", "1") != "0" and not _worker_started:
         _worker_started = True
         threading.Thread(target=_safety_loop, daemon=True, name="safety-worker").start()
@@ -129,9 +162,17 @@ def signup(body: SignupIn):
     if body.min_age and body.max_age and body.min_age > body.max_age:
         raise HTTPException(422, "min_age cannot exceed max_age")
     try:
-        uid = db.create_user(body.email, body.password, body.name, body.age,
-                             body.gender.lower(), [g.lower() for g in body.interested_in],
-                             body.city, body.min_age, body.max_age)
+        uid = db.create_user(
+            body.email,
+            body.password,
+            body.name,
+            body.age,
+            body.gender.lower(),
+            [g.lower() for g in body.interested_in],
+            body.city,
+            body.min_age,
+            body.max_age,
+        )
     except sqlite3.IntegrityError:
         raise HTTPException(409, "Email already registered")
     return TokenOut(token=db.create_session(uid), user_id=uid)
@@ -150,8 +191,16 @@ def questions():
     """Questionnaire definition for the frontend to render."""
     return {
         "dimensions": [{"id": d, "label": DIMENSION_LABELS[d]} for d in DIMENSIONS],
-        "questions": [{"id": q.id, "dimension": q.dimension, "text": q.text,
-                       "kind": q.kind, "options": q.options} for q in QUESTIONS],
+        "questions": [
+            {
+                "id": q.id,
+                "dimension": q.dimension,
+                "text": q.text,
+                "kind": q.kind,
+                "options": q.options,
+            }
+            for q in QUESTIONS
+        ],
     }
 
 
@@ -166,41 +215,64 @@ def submit_answers(body: AnswersIn, user: sqlite3.Row = Depends(current_user)):
     answers = {**json.loads(user["answers"]), **new_answers}
     importance = {**json.loads(user["importance"]), **new_importance}
     db.save_answers(user["id"], answers, importance)
-    return {"answered": len(answers), "total": len(QUESTIONS),
-            "ready_for_matching": len(answers) >= service.MIN_ANSWERS_TO_MATCH}
+    return {
+        "answered": len(answers),
+        "total": len(QUESTIONS),
+        "ready_for_matching": len(answers) >= service.MIN_ANSWERS_TO_MATCH,
+    }
 
 
 @app.get("/me")
 def me(user: sqlite3.Row = Depends(current_user)):
     answers = json.loads(user["answers"])
-    return {"id": user["id"], "name": user["name"], "age": user["age"],
-            "gender": user["gender"], "city": user["city"],
-            "answered": len(answers), "total": len(QUESTIONS),
-            "answers": answers,
-            "ai_available": ai_assistant.is_configured(),
-            "adk_available": manam_agent.is_available(),
-            "ai_opt_in": db.get_ai_consent(user["id"]),
-            "importance": json.loads(user["importance"])}
+    return {
+        "id": user["id"],
+        "name": user["name"],
+        "age": user["age"],
+        "gender": user["gender"],
+        "city": user["city"],
+        "answered": len(answers),
+        "total": len(QUESTIONS),
+        "answers": answers,
+        "ai_available": ai_assistant.is_configured(),
+        "adk_available": _adk_ready(),
+        "ai_opt_in": db.get_ai_consent(user["id"]),
+        "importance": json.loads(user["importance"]),
+    }
 
 
 @app.get("/matches", response_model=List[MatchOut])
-def matches(limit: int = Query(10, ge=1, le=50),
-            min_score: float = Query(0, ge=0, le=100),
-            include_dealbreakers: bool = False,
-            user: sqlite3.Row = Depends(current_user)):
+def matches(
+    limit: int = Query(10, ge=1, le=50),
+    min_score: float = Query(0, ge=0, le=100),
+    include_dealbreakers: bool = False,
+    user: sqlite3.Row = Depends(current_user),
+):
     """Feed of ranked candidates. Hides people you passed on and people you already matched with."""
     liked, passed = db.swipe_sets(user["id"])
     matched = {r["id"] for r in db.mutual_likes(user["id"])}
     try:
-        results = service.ranked_matches(user, limit, min_score, include_dealbreakers,
-                                         exclude_ids=passed | matched)
+        results = service.ranked_matches(
+            user, limit, min_score, include_dealbreakers, exclude_ids=passed | matched
+        )
     except service.ValidationError as e:
         raise HTTPException(400, str(e))
-    return [MatchOut(user_id=r["id"], name=r["name"], age=r["age"], city=r["city"],
-                     score=m.score, dimension_scores=m.dimension_scores,
-                     reasons=m.reasons, friction=m.friction, dealbreaker=m.dealbreaker,
-                     liked=r["id"] in liked, resemblance=m.resemblance)
-            for r, m in results]
+    return [
+        MatchOut(
+            user_id=r["id"],
+            name=r["name"],
+            age=r["age"],
+            city=r["city"],
+            score=m.score,
+            dimension_scores=m.dimension_scores,
+            reasons=m.reasons,
+            friction=m.friction,
+            dealbreaker=m.dealbreaker,
+            liked=r["id"] in liked,
+            resemblance=m.resemblance,
+        )
+        for r, m in results
+    ]
 
 
 @app.post("/swipes/{target_id}")
@@ -218,9 +290,18 @@ def swipe(target_id: int, body: SwipeIn, user: sqlite3.Row = Depends(current_use
 @app.get("/connections", response_model=List[ConnectionOut])
 def connections(user: sqlite3.Row = Depends(current_user)):
     """People who liked you back."""
-    return [ConnectionOut(user_id=r["id"], name=r["name"], age=r["age"], city=r["city"],
-                          score=m.score, reasons=m.reasons, matched_at=r["matched_at"])
-            for r, m in service.connections(user)]
+    return [
+        ConnectionOut(
+            user_id=r["id"],
+            name=r["name"],
+            age=r["age"],
+            city=r["city"],
+            score=m.score,
+            reasons=m.reasons,
+            matched_at=r["matched_at"],
+        )
+        for r, m in service.connections(user)
+    ]
 
 
 # ------------------------------------------------------------------ face resemblance (opt-in, biometric)
@@ -230,8 +311,11 @@ def face_status(user: sqlite3.Row = Depends(current_user)):
 
 
 @app.post("/me/face")
-def face_enroll(photo: UploadFile = File(...), consent: bool = Form(False),
-                user: sqlite3.Row = Depends(current_user)):
+def face_enroll(
+    photo: UploadFile = File(...),
+    consent: bool = Form(False),
+    user: sqlite3.Row = Depends(current_user),
+):
     """Opt in to face-resemblance. The photo is analysed in memory and discarded; only an encrypted
     embedding is kept. Requires explicit consent."""
     data = photo.file.read(face.MAX_IMAGE_BYTES + 1)
@@ -269,7 +353,7 @@ class AgentChatIn(BaseModel):
 def ai_status(user: sqlite3.Row = Depends(current_user)):
     return {
         "available": ai_assistant.is_configured(),
-        "adk_available": manam_agent.is_available(),
+        "adk_available": _adk_ready(),
         "enabled": db.get_ai_consent(user["id"]),
     }
 
@@ -280,7 +364,7 @@ def ai_set(body: AIConsentIn, user: sqlite3.Row = Depends(current_user)):
     db.set_ai_consent(user["id"], body.enabled)
     return {
         "available": ai_assistant.is_configured(),
-        "adk_available": manam_agent.is_available(),
+        "adk_available": _adk_ready(),
         "enabled": body.enabled,
     }
 
@@ -301,14 +385,14 @@ def ai_coach(target_id: int, refresh: bool = False, user: sqlite3.Row = Depends(
     except ai_service.LimitReached as e:
         raise HTTPException(429, str(e))
     except ai_assistant.AIError as e:
-        log.warning("AI error: %s", e.detail)           # technical detail stays in server logs
+        log.warning("AI error: %s", e.detail)  # technical detail stays in server logs
         raise HTTPException(502, e.user_message)
 
 
 @app.post("/ai/chat")
 async def ai_chat(body: AgentChatIn, user: sqlite3.Row = Depends(current_user)):
     """Multi-turn ADK concierge: values onboarding via chat, date planning, and friction coaching."""
-    if not manam_agent.is_available():
+    if not _adk_ready():
         raise HTTPException(503, "The ADK AI concierge is not set up on this server.")
     if not db.get_ai_consent(user["id"]):
         raise HTTPException(403, "Turn on AI help in settings first.")
@@ -326,8 +410,11 @@ async def ai_chat(body: AgentChatIn, user: sqlite3.Row = Depends(current_user)):
 
 # ------------------------------------------------------------------ date & event suggestions
 @app.get("/suggestions")
-def suggestions(match_id: Optional[int] = None, limit: int = Query(6, ge=1, le=12),
-                user: sqlite3.Row = Depends(current_user)):
+def suggestions(
+    match_id: Optional[int] = None,
+    limit: int = Query(6, ge=1, le=12),
+    user: sqlite3.Row = Depends(current_user),
+):
     """Date ideas for you, or for you + a MUTUAL match (their answers are only used to rank; never shown)."""
     answers = [json.loads(user["answers"])]
     if match_id is not None:
@@ -373,9 +460,14 @@ def _safety_call(fn, *a, **k):
 
 @app.get("/safety/info")
 def safety_info(user: sqlite3.Row = Depends(current_user)):
-    return {"email_delivery": notifier.email_configured(), "sms_delivery": notifier.sms_configured(),
-            "grace_minutes": safety_service.GRACE_MIN, "emergency": safety_service.EMERGENCY,
-            "tips": safety_service.TIPS, "worker_running": _worker_started}
+    return {
+        "email_delivery": notifier.email_configured(),
+        "sms_delivery": notifier.sms_configured(),
+        "grace_minutes": safety_service.GRACE_MIN,
+        "emergency": safety_service.EMERGENCY,
+        "tips": safety_service.TIPS,
+        "worker_running": _worker_started,
+    }
 
 
 @app.get("/safety/contacts")
@@ -401,8 +493,15 @@ def dates_list(user: sqlite3.Row = Depends(current_user)):
 
 @app.post("/safety/dates", status_code=201)
 def dates_create(body: DateIn, user: sqlite3.Row = Depends(current_user)):
-    return _safety_call(safety_service.create_date, user, body.match_id, body.place,
-                        body.starts_at, body.expected_end, body.contact_ids)
+    return _safety_call(
+        safety_service.create_date,
+        user,
+        body.match_id,
+        body.place,
+        body.starts_at,
+        body.expected_end,
+        body.contact_ids,
+    )
 
 
 @app.post("/safety/dates/{date_id}/start")
@@ -411,7 +510,9 @@ def dates_start(date_id: int, user: sqlite3.Row = Depends(current_user)):
 
 
 @app.post("/safety/dates/{date_id}/checkin")
-def dates_checkin(date_id: int, body: CheckinIn = CheckinIn(), user: sqlite3.Row = Depends(current_user)):
+def dates_checkin(
+    date_id: int, body: CheckinIn = CheckinIn(), user: sqlite3.Row = Depends(current_user)
+):
     return _safety_call(safety_service.checkin, user, date_id, body.extend_minutes)
 
 
