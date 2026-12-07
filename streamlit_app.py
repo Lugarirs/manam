@@ -121,7 +121,6 @@ def landing():
     c3.markdown(ui.feature_card("🗓️", "Date ideas", "Places and events picked for the two of you."), unsafe_allow_html=True)
     st.write("")
 
-    # Fast presenter switcher for live demos
     with st.container(border=True):
         st.caption("🎤 **Live Demo Quick-Login** (1-click switch between seeded Chennai profiles)")
         d1, d2 = st.columns(2)
@@ -267,13 +266,26 @@ def discover_page(me):
     with st.expander("⚙️ Filters"):
         c1, c2 = st.columns(2)
         limit = c1.slider("How many to show", 3, 30, 10)
-        min_score = c2.slider("Minimum match %", 0, 100, 50)
-        show_flags = st.checkbox("Also show matches with potential deal-breakers")
+        min_score = c2.slider("Minimum match %", 0, 100, 0)
+        show_flags = st.checkbox("Also show matches with potential deal-breakers", value=True)
     data, err = api("GET", "/matches", params={"limit": limit, "min_score": min_score, "include_dealbreakers": show_flags})
     if err:
         st.error(err)
     elif not data:
-        st.warning("No one new to show. Try lowering the minimum match %, or check back as more people join.")
+        st.warning("No candidates found for your current city/age filters (or you already swiped on everyone).")
+        c_seed, c_reset = st.columns(2)
+        if c_seed.button("🌱 Load Demo Profiles", type="primary", use_container_width=True):
+            _, e = api("POST", "/demo/seed")
+            if e:
+                st.error(e)
+            else:
+                st.rerun()
+        if c_reset.button("🔄 Reset My Swipes & Reload", use_container_width=True):
+            _, e = api("POST", "/demo/seed", params={"reset_my_swipes": True})
+            if e:
+                st.error(e)
+            else:
+                st.rerun()
     for m in data or []:
         html(ui.profile_card(m["name"], m["age"], m["city"], m["score"], m["user_id"], m["reasons"], m["friction"],
                              m.get("resemblance"), m["dimension_scores"]))
@@ -330,8 +342,11 @@ def matched_page(me):
                             st.session_state[f"draft_msg_{uid}"] = line
                 for sent_txt in openers_store.get(uid, []):
                     st.chat_message("user").write(sent_txt)
-                draft = st.text_input("Your message", key=f"draft_msg_{uid}",
-                                      placeholder=f"Hi {c['name']}, loved our alignment on {c['reasons'][0].lower() if c['reasons'] else 'values'}!")
+                draft = st.text_input(
+                    "Your message",
+                    key=f"draft_msg_{uid}",
+                    placeholder=f"Hi {c['name']}, loved our alignment on {c['reasons'][0].lower() if c['reasons'] else 'values'}!",
+                )
                 if st.button("Send opener", key=f"send_opener_{uid}", type="primary", disabled=not draft.strip()):
                     openers_store.setdefault(uid, []).append(draft.strip())
                     st.session_state[f"draft_msg_{uid}"] = ""
@@ -662,7 +677,6 @@ def concierge_page(me):
     )
     history = st.session_state.setdefault("adk_messages", [{"role": "assistant", "content": default_greeting}])
 
-    # One-click stage prompts for live presentations
     with st.expander("⚡ Stage Demo Prompts (1-click to run ADK tools)", expanded=True):
         c1, c2 = st.columns(2)
         if c1.button("🧭 Update my values via chat", key="adk_chip_1", use_container_width=True):
