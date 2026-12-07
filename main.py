@@ -13,6 +13,7 @@ except ImportError:
 import json
 import logging
 import os
+import re
 import sqlite3
 import threading
 import time
@@ -53,9 +54,85 @@ bearer = HTTPBearer(auto_error=False)
 
 _worker_started = False
 
+DEMO_PROFILES = [
+    ("kayalvizhi@example.com", "Kayalvizhi", 26, "female", ["male"], "Chennai",
+     {"fam_1": 4, "fam_2": "yes", "fam_3": "flexible", "fin_1": 4, "fin_2": 4, "fin_3": 3,
+      "life_1": 2, "life_2": 4, "life_3": "vegetarian", "life_4": 2, "bel_1": 3, "bel_2": 4,
+      "amb_1": 4, "amb_2": 3, "com_1": 4, "com_2": 3, "com_3": 4}),
+    ("vetri@example.com", "Vetri", 28, "male", ["female"], "Chennai",
+     {"fam_1": 4, "fam_2": "yes", "fam_3": "flexible", "fin_1": 4, "fin_2": 4, "fin_3": 3,
+      "life_1": 2, "life_2": 4, "life_3": "vegetarian", "life_4": 2, "bel_1": 3, "bel_2": 4,
+      "amb_1": 4, "amb_2": 3, "com_1": 4, "com_2": 3, "com_3": 4}),
+    ("ananya@example.com", "Ananya", 24, "female", ["male", "non-binary"], "Chennai",
+     {"fam_1": 3, "fam_2": "maybe", "fam_3": "nuclear", "fin_1": 3, "fin_2": 3, "fin_3": 4,
+      "life_1": 4, "life_2": 5, "life_3": "eggetarian", "life_4": 3, "bel_1": 2, "bel_2": 5,
+      "amb_1": 5, "amb_2": 4, "com_1": 5, "com_2": 2, "com_3": 5}),
+    ("karthik@example.com", "Karthik", 27, "male", ["female", "non-binary"], "Chennai",
+     {"fam_1": 3, "fam_2": "maybe", "fam_3": "nuclear", "fin_1": 4, "fin_2": 3, "fin_3": 4,
+      "life_1": 4, "life_2": 4, "life_3": "non-vegetarian", "life_4": 3, "bel_1": 2, "bel_2": 5,
+      "amb_1": 5, "amb_2": 4, "com_1": 4, "com_2": 3, "com_3": 4}),
+    ("meera@example.com", "Meera", 25, "female", ["male"], "Chennai",
+     {"fam_1": 5, "fam_2": "yes", "fam_3": "joint family", "fin_1": 5, "fin_2": 5, "fin_3": 2,
+      "life_1": 2, "life_2": 3, "life_3": "vegetarian", "life_4": 1, "bel_1": 4, "bel_2": 3,
+      "amb_1": 3, "amb_2": 2, "com_1": 4, "com_2": 2, "com_3": 5}),
+    ("arvind@example.com", "Arvind", 29, "male", ["female"], "Chennai",
+     {"fam_1": 5, "fam_2": "yes", "fam_3": "flexible", "fin_1": 5, "fin_2": 4, "fin_3": 2,
+      "life_1": 2, "life_2": 3, "life_3": "vegetarian", "life_4": 1, "bel_1": 4, "bel_2": 3,
+      "amb_1": 3, "amb_2": 3, "com_1": 4, "com_2": 2, "com_3": 4}),
+    ("divya@example.com", "Divya", 23, "female", ["male", "female", "non-binary"], "Chennai",
+     {"fam_1": 3, "fam_2": "maybe", "fam_3": "nuclear", "fin_1": 3, "fin_2": 3, "fin_3": 4,
+      "life_1": 3, "life_2": 4, "life_3": "vegan", "life_4": 3, "bel_1": 2, "bel_2": 5,
+      "amb_1": 4, "amb_2": 4, "com_1": 4, "com_2": 3, "com_3": 4}),
+    ("siddharth@example.com", "Siddharth", 25, "male", ["female", "male", "non-binary"], "Chennai",
+     {"fam_1": 3, "fam_2": "maybe", "fam_3": "nuclear", "fin_1": 3, "fin_2": 3, "fin_3": 4,
+      "life_1": 3, "life_2": 4, "life_3": "non-vegetarian", "life_4": 3, "bel_1": 2, "bel_2": 5,
+      "amb_1": 4, "amb_2": 4, "com_1": 4, "com_2": 3, "com_3": 4}),
+]
+
 
 def _adk_ready() -> bool:
     return bool(manam_agent is not None and manam_agent.is_available())
+
+
+def _ensure_demo_users(extra_city: Optional[str] = None) -> int:
+    """Populate demo profiles if missing so Discover always has candidates."""
+    created = 0
+    default_imp = {d: 2 for d in DIMENSIONS}
+    for email, name, age, gender, interested, city, ans in DEMO_PROFILES:
+        if db.get_user_by_email(email) is None:
+            uid = db.create_user(
+                email, "password123", name, age, gender, interested, city, 18, 60
+            )
+            db.save_answers(uid, ans, default_imp)
+            created += 1
+
+    # Also seed 3 broad-preference demo profiles in the caller's city if they registered outside Chennai
+    if extra_city and extra_city.strip().title() != "Chennai":
+        clean_city = extra_city.strip().title()
+        slug = re.sub(r"[^a-z0-9]", "", clean_city.lower()) or "local"
+        local_profiles = [
+            (f"kavya.{slug}@example.com", "Kavya", 25, "female"),
+            (f"rohan.{slug}@example.com", "Rohan", 27, "male"),
+            (f"sam.{slug}@example.com", "Sam", 26, "non-binary"),
+        ]
+        sample_ans = DEMO_PROFILES[0][6]
+        for email, name, age, gender in local_profiles:
+            if db.get_user_by_email(email) is None:
+                uid = db.create_user(
+                    email,
+                    "password123",
+                    name,
+                    age,
+                    gender,
+                    ["female", "male", "non-binary"],
+                    clean_city,
+                    18,
+                    80,
+                )
+                db.save_answers(uid, sample_ans, default_imp)
+                created += 1
+
+    return created
 
 
 def _safety_loop():
@@ -74,16 +151,11 @@ def _safety_loop():
 def _startup():
     global _worker_started
     db.init_db()
-
-    # Populate demo accounts automatically when Render starts with an empty SQLite database
     if os.environ.get("AUTO_SEED", "1") == "1":
         try:
-            with db.conn() as c:
-                user_count = c.execute("SELECT COUNT(*) FROM users").fetchone()[0]
-            if user_count == 0:
-                import seed  # noqa: F401
+            _ensure_demo_users()
         except Exception:
-            logging.getLogger("startup").exception("Auto-seed skipped due to error")
+            logging.getLogger("startup").exception("Auto-seed failed")
 
     if os.environ.get("SAFETY_WORKER", "1") != "0" and not _worker_started:
         _worker_started = True
@@ -165,11 +237,11 @@ def signup(body: SignupIn):
         uid = db.create_user(
             body.email,
             body.password,
-            body.name,
+            body.name.strip(),
             body.age,
             body.gender.lower(),
             [g.lower() for g in body.interested_in],
-            body.city,
+            body.city.strip().title(),
             body.min_age,
             body.max_age,
         )
@@ -184,6 +256,25 @@ def login(body: LoginIn):
     if row is None or not db.verify_password(body.password, row["password_hash"]):
         raise HTTPException(401, "Invalid email or password")
     return TokenOut(token=db.create_session(row["id"]), user_id=row["id"])
+
+
+@app.post("/demo/seed")
+def demo_seed(reset_my_swipes: bool = False, user: sqlite3.Row = Depends(current_user)):
+    """Ensure demo profiles exist in the DB (and optionally clear the caller's past swipes)."""
+    created = _ensure_demo_users(extra_city=user["city"])
+    if reset_my_swipes:
+        try:
+            with db.conn() as c:
+                cols = [r[1] for r in c.execute("PRAGMA table_info(swipes)").fetchall()]
+                actor_col = next(
+                    (col for col in cols if col in ("user_id", "swiper_id", "from_id", "liker_id", "actor_id")),
+                    None,
+                )
+                if actor_col:
+                    c.execute(f"DELETE FROM swipes WHERE {actor_col} = ?", (user["id"],))
+        except Exception:
+            logging.getLogger("demo").exception("Could not reset swipes")
+    return {"created": created}
 
 
 @app.get("/questions")
