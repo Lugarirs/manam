@@ -20,6 +20,3 @@ face_recognition>=1.3
 Pillow>=10
 numpy>=1.26
 
-# Alternative: higher accuracy ArcFace. WARNING: the pretrained weights are NON-COMMERCIAL only.
-# insightface>=0.7
-# onnxruntime>=1.17
