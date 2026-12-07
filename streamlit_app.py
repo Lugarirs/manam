@@ -2,7 +2,11 @@
 Streamlit frontend. Run (API already running on :8000):   streamlit run streamlit_app.py
 Settings: API_URL, APP_NAME, APP_TAGLINE, APP_UTC_OFFSET_MIN (default 330 = India) in .env or the environment.
 """
-import envfile  # noqa: F401
+try:
+    import envfile  # noqa: F401
+except ImportError:
+    pass
+
 import os
 from datetime import datetime, timedelta, timezone
 
@@ -12,7 +16,7 @@ import streamlit as st
 import ui
 from branding import APP_NAME, APP_TAGLINE
 
-API_URL = os.environ.get("API_URL", "http://127.0.0.1:8000")
+API_URL = os.environ.get("API_URL", "http://127.0.0.1:8000").rstrip("/")
 LOCAL_TZ = timezone(timedelta(minutes=int(os.environ.get("APP_UTC_OFFSET_MIN", "330"))))
 
 st.set_page_config(page_title=f"{APP_NAME} · {APP_TAGLINE}", page_icon="💞", layout="centered",
@@ -31,9 +35,12 @@ def api(method: str, path: str, auth: bool = True, **kwargs):
     if auth and st.session_state.get("token"):
         headers["Authorization"] = f"Bearer {st.session_state['token']}"
     try:
-        r = requests.request(method, API_URL + path, headers=headers, timeout=20, **kwargs)
+        r = requests.request(method, API_URL + path, headers=headers, timeout=65, **kwargs)
     except requests.RequestException:
-        return None, f"Cannot reach the server at {API_URL}. Is the backend running?"
+        return None, (
+            f"Cannot reach the server at {API_URL}. "
+            "If the backend was asleep on Render, wait 10 seconds and try again."
+        )
     if r.status_code == 401 and auth:
         st.session_state.pop("token", None)
         return None, "Session expired. Please log in again."
@@ -50,7 +57,7 @@ def api(method: str, path: str, auth: bool = True, **kwargs):
 
 @st.cache_data(ttl=300)
 def load_questions():
-    r = requests.get(API_URL + "/questions", timeout=15)
+    r = requests.get(API_URL + "/questions", timeout=65)
     r.raise_for_status()
     return r.json()
 
@@ -80,7 +87,7 @@ def show_flash():
 
 
 P_DISCOVER, P_MATCHED, P_IDEAS, P_SAFE = "💘  Discover", "💞  Matched", "🗓️  Date ideas", "🛡️  Safe dates"
-P_VALUES, P_FACE, P_AI = "📝  My values", "🪞  Face match", "✨  AI help"
+P_VALUES, P_FACE, P_AI, P_CONCIERGE = "📝  My values", "🪞  Face match", "✨  AI help", "💬  AI Concierge"
 
 
 # ------------------------------------------------------------------ landing + auth
@@ -99,34 +106,47 @@ def landing():
             email = st.text_input("Email")
             pw = st.text_input("Password", type="password")
             if st.form_submit_button("Log in", type="primary"):
-                data, err = api("POST", "/login", auth=False, json={"email": email, "password": pw})
+                with st.spinner("Signing in (may take ~30s if server is waking up)…"):
+                    data, err = api("POST", "/login", auth=False, json={"email": email.strip(), "password": pw})
                 if err:
                     st.error(err)
                 else:
                     st.session_state["token"] = data["token"]; st.rerun()
     with tab_signup:
+        with st.expander("📜 Terms of Use (18+ Only)"):
+            st.markdown(
+                f"- **Adults Only (18+):** You must be at least **18 years of age** to create an account or use {APP_NAME}. "
+                "Accounts found to belong to minors will be removed immediately.\n"
+                "- **Honest Representation:** Provide your real age and truthful values responses.\n"
+                "- **Respect & Safety:** Harassment, abuse, or sharing another member's private details is strictly prohibited."
+            )
         with st.form("signup"):
             name = st.text_input("Name")
             email = st.text_input("Email", key="su_email")
             pw = st.text_input("Password (8+ characters)", type="password", key="su_pw")
             c1, c2 = st.columns(2)
-            age = c1.number_input("Age", 18, 80, 25)
+            age = c1.number_input("Age (18+)", 18, 80, 25)
             city = c2.text_input("City", "Chennai")
             gender = c1.selectbox("I am", ["female", "male", "non-binary"])
             interested = c2.multiselect("Interested in", ["female", "male", "non-binary"])
             a1, a2 = st.columns(2)
             min_age = a1.number_input("Preferred min age", 18, 80, 21)
             max_age = a2.number_input("Preferred max age", 18, 80, 35)
-            consent = st.checkbox("I agree to the privacy policy and consent to my data being processed for matching.")
+            over_18 = st.checkbox("I confirm that I am 18 years of age or older and agree to the Terms of Use.")
+            consent = st.checkbox("I agree to the Privacy Policy and consent to my data being processed for matching.")
             if st.form_submit_button("Create account", type="primary"):
-                if not consent:
-                    st.error("Consent is required to create an account.")
+                if int(age) < 18 or not over_18:
+                    st.error("You must confirm that you are 18 years of age or older and agree to the Terms of Use.")
+                elif not consent:
+                    st.error("Privacy consent is required to create an account.")
                 elif not interested:
                     st.error("Pick at least one gender you're interested in.")
                 else:
-                    data, err = api("POST", "/signup", auth=False, json={
-                        "email": email, "password": pw, "name": name, "age": int(age), "gender": gender,
-                        "interested_in": interested, "city": city, "min_age": int(min_age), "max_age": int(max_age)})
+                    with st.spinner("Creating your account…"):
+                        data, err = api("POST", "/signup", auth=False, json={
+                            "email": email.strip(), "password": pw, "name": name.strip(), "age": int(age),
+                            "gender": gender, "interested_in": interested, "city": city.strip(),
+                            "min_age": int(min_age), "max_age": int(max_age)})
                     if err:
                         st.error(err)
                     else:
@@ -501,39 +521,6 @@ def ai_page(me):
             _, err = api("PUT", "/me/ai", json={"enabled": True}); st.error(err) if err else st.rerun()
 
 
-# ------------------------------------------------------------------ main
-PAGES = {P_DISCOVER: discover_page, P_MATCHED: matched_page, P_IDEAS: ideas_page, P_SAFE: safety_page,
-         P_VALUES: values_page, P_FACE: face_page, P_AI: ai_page}
-
-
-def main():
-    track = st.query_params.get("track")
-    if isinstance(track, list):
-        track = track[0] if track else None
-    if track:
-        track_page(track); return
-    if not st.session_state.get("token"):
-        landing(); return
-    me, err = api("GET", "/me")
-    if err:
-        st.error(err)
-        if not st.session_state.get("token"):
-            st.rerun()
-        return
-    st.session_state.setdefault("nav", P_DISCOVER)
-    with st.sidebar:
-        html(ui.logo(light=True))
-        st.write("")
-        html(ui.H(f'<div class="mn-row">{ui.avatar(me["name"], me["id"], 46)}<div><b>{ui.esc(me["name"])}</b>'
-                  f'<div class="mn-tag">{me["answered"]}/{me["total"]} values answered</div></div></div>'))
-        st.progress(me["answered"] / me["total"])
-        page = st.radio("Menu", list(PAGES), key="nav", label_visibility="collapsed")
-        if st.button("Log out"):
-            st.session_state.pop("token", None); st.rerun()
-    PAGES[page](me)
-  P_CONCIERGE = "💬  AI Concierge"
-
-
 def concierge_page(me):
     html(ui.hero("AI Concierge", "Fill your values by chatting, plan safe dates, or talk through match friction", mini=True))
     if not me.get("adk_available"):
@@ -562,6 +549,52 @@ def concierge_page(me):
             reply = f"⚠️ {err}" if err else data["reply"]
             st.markdown(reply)
         history.append({"role": "assistant", "content": reply})
+
+
+# ------------------------------------------------------------------ main
+BASE_PAGES = {
+    P_DISCOVER: discover_page,
+    P_MATCHED: matched_page,
+    P_IDEAS: ideas_page,
+    P_SAFE: safety_page,
+    P_VALUES: values_page,
+    P_FACE: face_page,
+    P_AI: ai_page,
+}
+
+
+def main():
+    track = st.query_params.get("track")
+    if isinstance(track, list):
+        track = track[0] if track else None
+    if track:
+        track_page(track); return
+    if not st.session_state.get("token"):
+        landing(); return
+    me, err = api("GET", "/me")
+    if err:
+        st.error(err)
+        if not st.session_state.get("token"):
+            st.rerun()
+        return
+
+    pages = dict(BASE_PAGES)
+    if me.get("adk_available"):
+        pages[P_CONCIERGE] = concierge_page
+
+    if st.session_state.get("nav") not in pages:
+        st.session_state["nav"] = P_DISCOVER
+
+    with st.sidebar:
+        html(ui.logo(light=True))
+        st.write("")
+        html(ui.H(f'<div class="mn-row">{ui.avatar(me["name"], me["id"], 46)}<div><b>{ui.esc(me["name"])}</b>'
+                  f'<div class="mn-tag">{me["answered"]}/{me["total"]} values answered</div></div></div>'))
+        st.progress(me["answered"] / me["total"])
+        page = st.radio("Menu", list(pages), key="nav", label_visibility="collapsed")
+        if st.button("Log out"):
+            st.session_state.pop("token", None); st.rerun()
+    pages[page](me)
 
 
 main()
