@@ -17,4 +17,6 @@ pytest>=8     # only for tests
 Pillow>=10
 numpy>=1.26
 envfile
+google-adk>=1.0.0
+python-dotenv
 
