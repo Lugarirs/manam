@@ -3,7 +3,8 @@ FastAPI backend — MVP.
 Run:  uvicorn main:app --reload
 Docs: http://127.0.0.1:8000/docs
 """
-from __future__ import annotations # noqa: F401  (loads .env before anything reads settings)
+from __future__ import annotations
+import envfile  # noqa: F401  (loads .env before anything reads settings)
 import logging, os, threading, time
 from datetime import datetime, timezone
 import json, sqlite3
@@ -17,6 +18,7 @@ from pydantic import BaseModel, EmailStr, Field
 import ai_assistant
 import ai_service
 import db
+import manam_agent
 import notifier
 import safety_service
 import venues
@@ -176,6 +178,7 @@ def me(user: sqlite3.Row = Depends(current_user)):
             "answered": len(answers), "total": len(QUESTIONS),
             "answers": answers,
             "ai_available": ai_assistant.is_configured(),
+            "adk_available": manam_agent.is_available(),
             "ai_opt_in": db.get_ai_consent(user["id"]),
             "importance": json.loads(user["importance"])}
 
@@ -249,7 +252,7 @@ def face_delete(user: sqlite3.Row = Depends(current_user)):
     return {"deleted": True}
 
 
-# ------------------------------------------------------------------ AI match coach (opt-in)
+# ------------------------------------------------------------------ AI match coach & ADK concierge (opt-in)
 log = logging.getLogger("ai")
 
 
@@ -257,16 +260,29 @@ class AIConsentIn(BaseModel):
     enabled: bool
 
 
+class AgentChatIn(BaseModel):
+    message: str = Field(min_length=1, max_length=1200)
+    session_id: str = Field(default="default", min_length=1, max_length=64)
+
+
 @app.get("/me/ai")
 def ai_status(user: sqlite3.Row = Depends(current_user)):
-    return {"available": ai_assistant.is_configured(), "enabled": db.get_ai_consent(user["id"])}
+    return {
+        "available": ai_assistant.is_configured(),
+        "adk_available": manam_agent.is_available(),
+        "enabled": db.get_ai_consent(user["id"]),
+    }
 
 
 @app.put("/me/ai")
 def ai_set(body: AIConsentIn, user: sqlite3.Row = Depends(current_user)):
     """Opt in/out. Turning it off also deletes saved AI results for your matches."""
     db.set_ai_consent(user["id"], body.enabled)
-    return {"available": ai_assistant.is_configured(), "enabled": body.enabled}
+    return {
+        "available": ai_assistant.is_configured(),
+        "adk_available": manam_agent.is_available(),
+        "enabled": body.enabled,
+    }
 
 
 @app.get("/ai/coach/{target_id}")
@@ -287,6 +303,25 @@ def ai_coach(target_id: int, refresh: bool = False, user: sqlite3.Row = Depends(
     except ai_assistant.AIError as e:
         log.warning("AI error: %s", e.detail)           # technical detail stays in server logs
         raise HTTPException(502, e.user_message)
+
+
+@app.post("/ai/chat")
+async def ai_chat(body: AgentChatIn, user: sqlite3.Row = Depends(current_user)):
+    """Multi-turn ADK concierge: values onboarding via chat, date planning, and friction coaching."""
+    if not manam_agent.is_available():
+        raise HTTPException(503, "The ADK AI concierge is not set up on this server.")
+    if not db.get_ai_consent(user["id"]):
+        raise HTTPException(403, "Turn on AI help in settings first.")
+    today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    daily_limit = int(os.environ.get("AI_CHAT_DAILY_LIMIT", "40"))
+    if not db.ai_use_quota(user["id"], f"chat:{today}", daily_limit):
+        raise HTTPException(429, f"You've reached today's limit of {daily_limit} concierge messages.")
+    try:
+        reply = await manam_agent.chat(user["id"], body.session_id, body.message)
+        return {"reply": reply, "session_id": body.session_id}
+    except Exception as exc:
+        log.exception("ADK concierge error")
+        raise HTTPException(502, "The AI concierge ran into a temporary error. Please try again.") from exc
 
 
 # ------------------------------------------------------------------ date & event suggestions
