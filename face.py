@@ -1,133 +1,151 @@
 """
-Face detection and 128-d facial descriptor extraction using OpenCV.
-Matches the interface expected by face_service.py (get_embedder, MODELS, band)
-while staying under ~20 MB RAM on Render's Free tier.
+Streamlit frontend. Run (API already running on :8000):   streamlit run streamlit_app.py
+Settings: API_URL, APP_NAME, APP_TAGLINE, APP_UTC_OFFSET_MIN (default 330 = India) in .env or the environment.
 """
-from __future__ import annotations
-
-from typing import Callable, Dict, List, Optional, Sequence
-import numpy as np
-
 try:
-    import cv2
+    import envfile  # noqa: F401
 except ImportError:
-    cv2 = None
+    pass
 
-MAX_IMAGE_BYTES = 5 * 1024 * 1024  # 5 MB
-MODEL_NAME = "opencv-haar-clahe-v1"
+import os
+from datetime import datetime, timedelta, timezone
+
+import requests
+import streamlit as st
+
+import ui
+from branding import APP_NAME, APP_TAGLINE
+
+API_URL = os.environ.get("API_URL", "http://127.0.0.1:8000").rstrip("/")
+LOCAL_TZ = timezone(timedelta(minutes=int(os.environ.get("APP_UTC_OFFSET_MIN", "330"))))
+
+st.set_page_config(page_title=f"{APP_NAME} · {APP_TAGLINE}", page_icon="💞", layout="centered",
+                   initial_sidebar_state="expanded")
+st.markdown(ui.inject_css(), unsafe_allow_html=True)
 
 
-class FaceError(ValueError):
-    """Raised when the uploaded photo is invalid or lacks a single clear face."""
+def html(s: str):
+    st.markdown(s, unsafe_allow_html=True)
 
 
-class ModelUnavailable(RuntimeError):
-    """Raised when OpenCV or its bundled frontal-face cascade is unavailable."""
-
-
-class OpenCVEmbedder:
-    name: str = MODEL_NAME
-
-    def __init__(self) -> None:
-        if cv2 is None:
-            raise ModelUnavailable("OpenCV is not installed on the server.")
-        cascade_path = cv2.data.haarcascades + "haarcascade_frontalface_default.xml"
-        self._cascade = cv2.CascadeClassifier(cascade_path)
-        if self._cascade.empty():
-            raise ModelUnavailable("OpenCV frontal face detector could not be loaded.")
-
-    def embed(self, image_bytes: bytes) -> List[float]:
-        """Decode image bytes in memory, detect one face, and return a 128-d unit vector."""
-        if not image_bytes:
-            raise FaceError("Uploaded file is empty.")
-        if len(image_bytes) > MAX_IMAGE_BYTES:
-            raise FaceError("Photo is too large (maximum size is 5 MB).")
-
-        buf = np.frombuffer(image_bytes, dtype=np.uint8)
-        img = cv2.imdecode(buf, cv2.IMREAD_COLOR)
-        if img is None:
-            raise FaceError("Could not read image. Please upload a valid JPG or PNG photo.")
-
-        # Cap resolution to 1024 px on longest edge to keep memory low on Render
-        h, w = img.shape[:2]
-        max_side = max(h, w)
-        if max_side > 1024:
-            scale = 1024.0 / max_side
-            img = cv2.resize(img, (int(w * scale), int(h * scale)), interpolation=cv2.INTER_AREA)
-
-        gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
-        gray_eq = cv2.equalizeHist(gray)
-
-        min_face = max(60, min(gray.shape[:2]) // 8)
-        faces = self._cascade.detectMultiScale(
-            gray_eq,
-            scaleFactor=1.1,
-            minNeighbors=5,
-            minSize=(min_face, min_face),
+# ------------------------------------------------------------------ helpers
+def api(method: str, path: str, auth: bool = True, **kwargs):
+    """Returns (data, error_message). Never raises on HTTP errors."""
+    headers = {}
+    if auth and st.session_state.get("token"):
+        headers["Authorization"] = f"Bearer {st.session_state['token']}"
+    try:
+        r = requests.request(method, API_URL + path, headers=headers, timeout=65, **kwargs)
+    except requests.RequestException:
+        return None, (
+            f"Cannot reach the server at {API_URL}. "
+            "If the backend was asleep on Render, wait 10 seconds and try again."
         )
-
-        if len(faces) == 0:
-            raise FaceError("No clear front-facing face detected. Use good lighting and avoid sunglasses.")
-        if len(faces) > 1:
-            raise FaceError("Multiple faces detected. Please upload a solo photo of just you.")
-
-        x, y, fw, fh = faces[0]
-        # Focus on the inner 80% of the detected box to exclude hair/background
-        pad_x = int(fw * 0.10)
-        pad_y = int(fh * 0.10)
-        x1, y1 = max(0, x + pad_x), max(0, y + pad_y)
-        x2, y2 = min(gray.shape[1], x + fw - pad_x), min(gray.shape[0], y + fh - pad_y)
-        face_crop = gray[y1:y2, x1:x2]
-        if face_crop.size == 0:
-            face_crop = gray[y : y + fh, x : x + fw]
-
-        # Normalize lighting via CLAHE and extract 64 intensity + 64 gradient features (128-d)
-        clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8))
-        norm_face = clahe.apply(cv2.resize(face_crop, (32, 32), interpolation=cv2.INTER_AREA))
-        blurred = cv2.GaussianBlur(norm_face, (3, 3), 0).astype(np.float32)
-
-        low_res = cv2.resize(blurred, (8, 8), interpolation=cv2.INTER_AREA).flatten()
-        low_res = (low_res - low_res.mean()) / (low_res.std() + 1e-6)
-
-        gx = cv2.Sobel(blurred, cv2.CV_32F, 1, 0, ksize=3)
-        gy = cv2.Sobel(blurred, cv2.CV_32F, 0, 1, ksize=3)
-        grad_mag = np.sqrt(gx * gx + gy * gy)
-        grad_pool = cv2.resize(grad_mag, (8, 8), interpolation=cv2.INTER_AREA).flatten()
-        grad_pool = (grad_pool - grad_pool.mean()) / (grad_pool.std() + 1e-6)
-
-        vec = np.concatenate([low_res, grad_pool]).astype(np.float32)
-        norm = float(np.linalg.norm(vec))
-        if norm > 0:
-            vec /= norm
-        return [float(v) for v in vec]
+    if r.status_code == 401 and auth:
+        st.session_state.pop("token", None)
+        return None, "Session expired. Please log in again."
+    if not r.ok:
+        try:
+            detail = r.json().get("detail")
+            if isinstance(detail, list):
+                detail = "; ".join(f"{'.'.join(map(str, d['loc'][1:]))}: {d['msg']}" for d in detail)
+        except Exception:
+            detail = r.text
+        return None, str(detail)
+    return r.json(), None
 
 
-def get_embedder() -> OpenCVEmbedder:
-    return OpenCVEmbedder()
+@st.cache_data(ttl=300)
+def load_questions():
+    r = requests.get(API_URL + "/questions", timeout=65)
+    r.raise_for_status()
+    return r.json()
 
 
-def _cosine_index(a: Sequence[float], b: Sequence[float]) -> float:
-    """Map cosine similarity [-1, 1] into [0.0, 1.0] for face_service.resemblance_map."""
-    va = np.asarray(a, dtype=np.float32).flatten()
-    vb = np.asarray(b, dtype=np.float32).flatten()
-    if va.shape != vb.shape or va.size == 0:
-        return 0.0
-    denom = float(np.linalg.norm(va) * np.linalg.norm(vb))
-    if denom <= 0:
-        return 0.0
-    cos = float(np.dot(va, vb) / denom)
-    return float(np.clip((cos + 1.0) / 2.0, 0.0, 1.0))
+def to_local(iso_s: str) -> datetime:
+    return datetime.strptime(iso_s, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc).astimezone(LOCAL_TZ)
 
 
-MODELS: Dict[str, Callable[[Sequence[float], Sequence[float]], float]] = {
-    MODEL_NAME: _cosine_index,
-}
+def fmt(iso_s) -> str:
+    return to_local(iso_s).strftime("%a %d %b, %I:%M %p") if iso_s else "-"
 
 
-def band(index: float) -> Optional[str]:
-    """Convert a 0..1 similarity index into a coarse display badge."""
-    if index >= 0.91:
-        return "notable"
-    if index >= 0.86:
-        return "subtle"
-    return None
+def goto(page: str, **ctx):
+    """Button callback: jump to another page and pass a little context along."""
+    st.session_state["nav"] = page
+    st.session_state["ctx"] = ctx
+
+
+def show_flash():
+    kind, msg = st.session_state.pop("flash", (None, None))
+    if kind == "match":
+        st.balloons()
+        st.success(msg)
+    elif kind == "error":
+        st.error(msg)
+    elif kind == "info":
+        st.info(msg)
+
+
+P_DISCOVER, P_MATCHED, P_IDEAS, P_SAFE = "💘  Discover", "💞  Matched", "🗓️  Date ideas", "🛡️  Safe dates"
+P_VALUES, P_FACE, P_AI, P_CONCIERGE = "📝  My values", "🪞  Face match", "✨  AI help", "💬  AI Concierge"
+
+
+# ------------------------------------------------------------------ landing + auth
+def landing():
+    html(ui.hero("Love that fits your values",
+                 f"{APP_NAME} matches you on what really matters: family, money, lifestyle and beliefs. "
+                 f"Then it helps you plan and enjoy dates safely."))
+    c1, c2, c3 = st.columns(3)
+    c1.markdown(ui.feature_card("💞", "Values first", "Matches built on shared values, with a clear 'why you matched'."), unsafe_allow_html=True)
+    c2.markdown(ui.feature_card("🛡️", "Safe dates", "Share your date with people you trust and get check-in alerts."), unsafe_allow_html=True)
+    c3.markdown(ui.feature_card("🗓️", "Date ideas", "Places and events picked for the two of you."), unsafe_allow_html=True)
+    st.write("")
+    tab_login, tab_signup = st.tabs(["Log in", "Create account"])
+    with tab_login:
+        with st.form("login"):
+            email = st.text_input("Email")
+            pw = st.text_input("Password", type="password")
+            if st.form_submit_button("Log in", type="primary"):
+                with st.spinner("Signing in (may take ~30s if server is waking up)…"):
+                    data, err = api("POST", "/login", auth=False, json={"email": email.strip(), "password": pw})
+                if err:
+                    st.error(err)
+                else:
+                    st.session_state["token"] = data["token"]
+                    st.rerun()
+    with tab_signup:
+        with st.expander("📜 Terms of Use (18+ Only)"):
+            st.markdown(
+                f"- **Adults Only (18+):** You must be at least **18 years of age** to create an account or use {APP_NAME}. "
+                "Accounts found to belong to minors will be removed immediately.\n"
+                "- **Honest Representation:** Provide your real age and truthful values responses.\n"
+                "- **Respect & Safety:** Harassment, abuse, or sharing another member's private details is strictly prohibited."
+            )
+        with st.form("signup"):
+            name = st.text_input("Name")
+            email = st.text_input("Email", key="su_email")
+            pw = st.text_input("Password (8+ characters)", type="password", key="su_pw")
+            c1, c2 = st.columns(2)
+            age = c1.number_input("Age (18+)", 18, 80, 25)
+            city = c2.text_input("City", "Chennai")
+            gender = c1.selectbox("I am", ["female", "male", "non-binary"])
+            interested = c2.multiselect("Interested in", ["female", "male", "non-binary"])
+            a1, a2 = st.columns(2)
+            min_age = a1.number_input("Preferred min age", 18, 80, 21)
+            max_age = a2.number_input("Preferred max age", 18, 80, 35)
+            over_18 = st.checkbox("I confirm that I am 18 years of age or older and agree to the Terms of Use.")
+            consent = st.checkbox("I agree to the Privacy Policy and consent to my data being processed for matching.")
+            if st.form_submit_button("Create account", type="primary"):
+                if int(age) < 18 or not over_18:
+                    st.error("You must confirm that you are 18 years of age or older and agree to the Terms of Use.")
+                elif not consent:
+                    st.error("Privacy consent is required to create an account.")
+                elif not interested:
+                    st.error("Pick at least one gender you're interested in.")
+                else:
+                    with st.spinner("Creating your account…"):
+                        data, err = api("POST", "/signup", auth=False, json={
+                            "email": email.strip(), "password": pw, "name": name.strip(), "age": int(age),
+                            "gender": gender, "interested_in": interested, "city": city.strip(),
+                            "min_age": int(min_age
