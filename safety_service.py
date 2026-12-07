@@ -9,7 +9,6 @@ Limits you must tell users about: alerts only work while the server runs, and au
 notifier (email works if SMTP is set up; SMS needs a provider). The share link is the reliable manual fallback.
 """
 from __future__ import annotations
-import envfile  # noqa: F401
 import json, os, re, secrets
 from datetime import datetime, timedelta, timezone
 from typing import List, Optional
