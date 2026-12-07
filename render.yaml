@@ -1,0 +1,44 @@
+services:
+  # 1. FastAPI Backend
+  - type: web
+    name: manam-api
+    runtime: python
+    plan: starter # Use 'free' only for quick testing (see SQLite & sleep notes below)
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn main:app --host 0.0.0.0 --port $PORT --workers 1
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.12.8
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: GEMINI_MODEL
+        value: gemini-3.5-flash-lite
+      - key: FACE_ENC_KEY
+        sync: false
+      - key: PUBLIC_APP_URL
+        value: https://manam-ui.onrender.com
+      - key: CORS_ORIGINS
+        value: https://manam-ui.onrender.com
+      - key: APP_NAME
+        value: Manam
+      - key: APP_TAGLINE
+        value: Where hearts and values meet
+
+  # 2. Streamlit Frontend
+  - type: web
+    name: manam-ui
+    runtime: python
+    plan: free
+    buildCommand: pip install -r requirements.txt
+    startCommand: streamlit run streamlit_app.py --server.port $PORT --server.address 0.0.0.0 --server.headless true
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.12.8
+      - key: API_URL
+        value: https://manam-api.onrender.com
+      - key: APP_NAME
+        value: Manam
+      - key: APP_TAGLINE
+        value: Where hearts and values meet
+      - key: APP_UTC_OFFSET_MIN
+        value: "330"
