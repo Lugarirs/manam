@@ -531,6 +531,37 @@ def main():
         if st.button("Log out"):
             st.session_state.pop("token", None); st.rerun()
     PAGES[page](me)
+  P_CONCIERGE = "💬  AI Concierge"
+
+
+def concierge_page(me):
+    html(ui.hero("AI Concierge", "Fill your values by chatting, plan safe dates, or talk through match friction", mini=True))
+    if not me.get("adk_available"):
+        st.info("The ADK AI Concierge isn't enabled on this server yet.")
+        return
+    if not me.get("ai_opt_in"):
+        st.warning("Turn on **✨ AI help** in the sidebar first to use the AI Concierge.")
+        return
+
+    sid = st.session_state.setdefault("adk_session_id", f"u{me['id']}_chat")
+    history = st.session_state.setdefault("adk_messages", [
+        {"role": "assistant", "content": "Hi! I can help you answer your values questions through a quick chat, suggest safe public date spots in your city, or talk through differences with a match. What would you like to do?"}
+    ])
+
+    for msg in history:
+        with st.chat_message(msg["role"]):
+            st.markdown(msg["content"])
+
+    if prompt := st.chat_input("Ask for date ideas, or say 'Help me set up my values'..."):
+        history.append({"role": "user", "content": prompt})
+        with st.chat_message("user"):
+            st.markdown(prompt)
+        with st.chat_message("assistant"):
+            with st.spinner("Thinking…"):
+                data, err = api("POST", "/ai/chat", json={"message": prompt, "session_id": sid})
+            reply = f"⚠️ {err}" if err else data["reply"]
+            st.markdown(reply)
+        history.append({"role": "assistant", "content": reply})
 
 
 main()
