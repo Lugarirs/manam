@@ -14,9 +14,6 @@ streamlit>=1.35
 requests>=2.31
 httpx>=0.27   # only for tests
 pytest>=8     # only for tests
-# Only needed on the server that computes embeddings (not for tests: FACE_MODEL=fake).
-# Default model (permissive licensing). Needs cmake + a C++ compiler to build dlib:
-face_recognition>=1.3
 Pillow>=10
 numpy>=1.26
 
