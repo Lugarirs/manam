@@ -3,8 +3,7 @@ FastAPI backend — MVP.
 Run:  uvicorn main:app --reload
 Docs: http://127.0.0.1:8000/docs
 """
-from __future__ import annotations
-import envfile  # noqa: F401  (loads .env before anything reads settings)
+from __future__ import annotations # noqa: F401  (loads .env before anything reads settings)
 import logging, os, threading, time
 from datetime import datetime, timezone
 import json, sqlite3
