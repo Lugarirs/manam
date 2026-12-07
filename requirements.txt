@@ -19,4 +19,4 @@ numpy>=1.26
 envfile
 google-adk>=1.0.0
 python-dotenv
-
+opencv-python-headless>=4.9.0.80
