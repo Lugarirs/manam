@@ -279,8 +279,11 @@ def ideas_page(me):
     options = {"Just me": None}
     for c in conns or []:
         options[f"With {c['name']}"] = c["user_id"]
-    if ctx.get("match_id") in options.values():
-        st.session_state["ideas_who"] = next(k for k, v in options.items() if v == ctx["match_id"])
+    mid = ctx.get("match_id")
+    if mid is not None and mid in options.values():
+        st.session_state["ideas_who"] = next(k for k, v in options.items() if v == mid)
+    elif st.session_state.get("ideas_who") not in options:
+        st.session_state["ideas_who"] = "Just me"
     who = st.selectbox("Planning for", list(options), key="ideas_who")
     match_id = options[who]
     params = {"limit": 6}
