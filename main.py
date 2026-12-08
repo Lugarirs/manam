@@ -1,12 +1,11 @@
 """
-FastAPI backend — MVP.
+FastAPI backend for Chance — Values first. Safe dates. Better plans.
 Run:  uvicorn main:app --reload
-Docs: http://127.0.0.1:8000/docs
 """
 from __future__ import annotations
 
 try:
-    import envfile  # noqa: F401  (loads .env locally if present; safely skipped on Render)
+    import envfile  # noqa: F401
 except ImportError:
     pass
 
@@ -34,14 +33,15 @@ import notifier
 import safety_service
 import service
 import venues
+from branding import APP_NAME
 from compatibility import DIMENSION_LABELS, DIMENSIONS, QUESTIONS
 
 try:
     import manam_agent
 except ImportError:
-    manam_agent = None  # Optional Google ADK concierge; app still runs without it
+    manam_agent = None
 
-app = FastAPI(title="Values-based Dating App API", version="0.2.0")
+app = FastAPI(title=f"{APP_NAME} API", version="1.0.0")
 
 _cors_origins = [o.strip() for o in os.environ.get("CORS_ORIGINS", "*").split(",") if o.strip()]
 app.add_middleware(
@@ -54,8 +54,9 @@ bearer = HTTPBearer(auto_error=False)
 
 _worker_started = False
 
+# Demo accounts matching Chance_Marketing_Deck.pptx (Aarthi, Kayalvizhi, Vetri, Karthik, etc.)
 DEMO_PROFILES = [
-    ("kayalvizhi@example.com", "Kayalvizhi", 26, "female", ["male"], "Chennai",
+    ("aarthi@example.com", "Aarthi", 26, "female", ["male"], "Chennai",
      {"fam_1": 4, "fam_2": "yes", "fam_3": "flexible", "fin_1": 4, "fin_2": 4, "fin_3": 3,
       "life_1": 2, "life_2": 4, "life_3": "vegetarian", "life_4": 2, "bel_1": 3, "bel_2": 4,
       "amb_1": 4, "amb_2": 3, "com_1": 4, "com_2": 3, "com_3": 4}),
@@ -63,30 +64,22 @@ DEMO_PROFILES = [
      {"fam_1": 4, "fam_2": "yes", "fam_3": "flexible", "fin_1": 4, "fin_2": 4, "fin_3": 3,
       "life_1": 2, "life_2": 4, "life_3": "vegetarian", "life_4": 2, "bel_1": 3, "bel_2": 4,
       "amb_1": 4, "amb_2": 3, "com_1": 4, "com_2": 3, "com_3": 4}),
+    ("kayalvizhi@example.com", "Kayalvizhi", 25, "female", ["male"], "Chennai",
+     {"fam_1": 4, "fam_2": "yes", "fam_3": "flexible", "fin_1": 4, "fin_2": 4, "fin_3": 3,
+      "life_1": 2, "life_2": 4, "life_3": "vegetarian", "life_4": 2, "bel_1": 3, "bel_2": 4,
+      "amb_1": 4, "amb_2": 3, "com_1": 4, "com_2": 3, "com_3": 4}),
+    ("karthik@example.com", "Karthik", 27, "male", ["female", "non-binary"], "Chennai",
+     {"fam_1": 3, "fam_2": "maybe", "fam_3": "nuclear", "fin_1": 4, "fin_2": 3, "fin_3": 4,
+      "life_1": 3, "life_2": 4, "life_3": "eggetarian", "life_4": 3, "bel_1": 2, "bel_2": 5,
+      "amb_1": 5, "amb_2": 4, "com_1": 4, "com_2": 3, "com_3": 4}),
     ("ananya@example.com", "Ananya", 24, "female", ["male", "non-binary"], "Chennai",
      {"fam_1": 3, "fam_2": "maybe", "fam_3": "nuclear", "fin_1": 3, "fin_2": 3, "fin_3": 4,
       "life_1": 4, "life_2": 5, "life_3": "eggetarian", "life_4": 3, "bel_1": 2, "bel_2": 5,
       "amb_1": 5, "amb_2": 4, "com_1": 5, "com_2": 2, "com_3": 5}),
-    ("karthik@example.com", "Karthik", 27, "male", ["female", "non-binary"], "Chennai",
-     {"fam_1": 3, "fam_2": "maybe", "fam_3": "nuclear", "fin_1": 4, "fin_2": 3, "fin_3": 4,
-      "life_1": 4, "life_2": 4, "life_3": "non-vegetarian", "life_4": 3, "bel_1": 2, "bel_2": 5,
-      "amb_1": 5, "amb_2": 4, "com_1": 4, "com_2": 3, "com_3": 4}),
-    ("meera@example.com", "Meera", 25, "female", ["male"], "Chennai",
-     {"fam_1": 5, "fam_2": "yes", "fam_3": "joint family", "fin_1": 5, "fin_2": 5, "fin_3": 2,
-      "life_1": 2, "life_2": 3, "life_3": "vegetarian", "life_4": 1, "bel_1": 4, "bel_2": 3,
-      "amb_1": 3, "amb_2": 2, "com_1": 4, "com_2": 2, "com_3": 5}),
     ("arvind@example.com", "Arvind", 29, "male", ["female"], "Chennai",
      {"fam_1": 5, "fam_2": "yes", "fam_3": "flexible", "fin_1": 5, "fin_2": 4, "fin_3": 2,
       "life_1": 2, "life_2": 3, "life_3": "vegetarian", "life_4": 1, "bel_1": 4, "bel_2": 3,
       "amb_1": 3, "amb_2": 3, "com_1": 4, "com_2": 2, "com_3": 4}),
-    ("divya@example.com", "Divya", 23, "female", ["male", "female", "non-binary"], "Chennai",
-     {"fam_1": 3, "fam_2": "maybe", "fam_3": "nuclear", "fin_1": 3, "fin_2": 3, "fin_3": 4,
-      "life_1": 3, "life_2": 4, "life_3": "vegan", "life_4": 3, "bel_1": 2, "bel_2": 5,
-      "amb_1": 4, "amb_2": 4, "com_1": 4, "com_2": 3, "com_3": 4}),
-    ("siddharth@example.com", "Siddharth", 25, "male", ["female", "male", "non-binary"], "Chennai",
-     {"fam_1": 3, "fam_2": "maybe", "fam_3": "nuclear", "fin_1": 3, "fin_2": 3, "fin_3": 4,
-      "life_1": 3, "life_2": 4, "life_3": "non-vegetarian", "life_4": 3, "bel_1": 2, "bel_2": 5,
-      "amb_1": 4, "amb_2": 4, "com_1": 4, "com_2": 3, "com_3": 4}),
 ]
 
 
@@ -94,8 +87,38 @@ def _adk_ready() -> bool:
     return bool(manam_agent is not None and manam_agent.is_available())
 
 
+def _init_reveal_table():
+    with db.conn() as c:
+        c.execute(
+            """
+            CREATE TABLE IF NOT EXISTS soul_reveals (
+                user_id INTEGER NOT NULL,
+                target_id INTEGER NOT NULL,
+                created_at TEXT NOT NULL,
+                PRIMARY KEY (user_id, target_id)
+            )
+            """
+        )
+
+
+def _reveal_state(user_id: int, target_id: int) -> Dict[str, bool]:
+    _init_reveal_table()
+    with db.conn() as c:
+        rows = c.execute(
+            "SELECT user_id FROM soul_reveals WHERE (user_id=? AND target_id=?) OR (user_id=? AND target_id=?)",
+            (user_id, target_id, target_id, user_id),
+        ).fetchall()
+    who = {r[0] for r in rows}
+    i_opted = user_id in who
+    they_opted = target_id in who
+    return {
+        "i_opted_in": i_opted,
+        "they_opted_in": they_opted,
+        "mutual_revealed": i_opted and they_opted,
+    }
+
+
 def _ensure_demo_users(extra_city: Optional[str] = None) -> int:
-    """Populate demo profiles if missing so Discover always has candidates."""
     created = 0
     default_imp = {d: 2 for d in DIMENSIONS}
     for email, name, age, gender, interested, city, ans in DEMO_PROFILES:
@@ -106,13 +129,12 @@ def _ensure_demo_users(extra_city: Optional[str] = None) -> int:
             db.save_answers(uid, ans, default_imp)
             created += 1
 
-    # Also seed 3 broad-preference demo profiles in the caller's city if they registered outside Chennai
     if extra_city and extra_city.strip().title() != "Chennai":
         clean_city = extra_city.strip().title()
         slug = re.sub(r"[^a-z0-9]", "", clean_city.lower()) or "local"
         local_profiles = [
-            (f"kavya.{slug}@example.com", "Kavya", 25, "female"),
-            (f"rohan.{slug}@example.com", "Rohan", 27, "male"),
+            (f"aarthi.{slug}@example.com", "Aarthi", 25, "female"),
+            (f"vetri.{slug}@example.com", "Vetri", 27, "male"),
             (f"sam.{slug}@example.com", "Sam", 26, "non-binary"),
         ]
         sample_ans = DEMO_PROFILES[0][6]
@@ -151,6 +173,7 @@ def _safety_loop():
 def _startup():
     global _worker_started
     db.init_db()
+    _init_reveal_table()
     if os.environ.get("AUTO_SEED", "1") == "1":
         try:
             _ensure_demo_users()
@@ -201,11 +224,11 @@ class MatchOut(BaseModel):
     friction: List[str]
     dealbreaker: bool
     liked: bool = False
-    resemblance: Optional[str] = None  # "subtle" | "notable" | null (both users must opt in)
+    resemblance: Optional[str] = None
 
 
 class SwipeIn(BaseModel):
-    action: str  # "like" | "pass"
+    action: str
 
 
 class ConnectionOut(BaseModel):
@@ -216,6 +239,9 @@ class ConnectionOut(BaseModel):
     score: float
     reasons: List[str]
     matched_at: str
+    i_opted_in_reveal: bool = False
+    they_opted_in_reveal: bool = False
+    mutual_revealed: bool = False
 
 
 # ------------------------------------------------------------------ auth
@@ -260,7 +286,6 @@ def login(body: LoginIn):
 
 @app.post("/demo/seed")
 def demo_seed(reset_my_swipes: bool = False, user: sqlite3.Row = Depends(current_user)):
-    """Ensure demo profiles exist in the DB (and optionally clear the caller's past swipes)."""
     created = _ensure_demo_users(extra_city=user["city"])
     if reset_my_swipes:
         try:
@@ -279,7 +304,6 @@ def demo_seed(reset_my_swipes: bool = False, user: sqlite3.Row = Depends(current
 
 @app.get("/questions")
 def questions():
-    """Questionnaire definition for the frontend to render."""
     return {
         "dimensions": [{"id": d, "label": DIMENSION_LABELS[d]} for d in DIMENSIONS],
         "questions": [
@@ -297,7 +321,6 @@ def questions():
 
 @app.put("/me/answers")
 def submit_answers(body: AnswersIn, user: sqlite3.Row = Depends(current_user)):
-    """Merges new answers into existing ones, so the questionnaire can be filled in steps."""
     try:
         new_answers = service.validate_answers(body.answers)
         new_importance = service.validate_importance(body.importance)
@@ -339,7 +362,6 @@ def matches(
     include_dealbreakers: bool = False,
     user: sqlite3.Row = Depends(current_user),
 ):
-    """Feed of ranked candidates. Hides people you passed on and people you already matched with."""
     liked, passed = db.swipe_sets(user["id"])
     matched = {r["id"] for r in db.mutual_likes(user["id"])}
     try:
@@ -368,7 +390,6 @@ def matches(
 
 @app.post("/swipes/{target_id}")
 def swipe(target_id: int, body: SwipeIn, user: sqlite3.Row = Depends(current_user)):
-    """Like or pass on someone. Response says whether it created a mutual match."""
     try:
         matched = service.swipe(user, target_id, body.action)
     except service.ValidationError as e:
@@ -380,19 +401,39 @@ def swipe(target_id: int, body: SwipeIn, user: sqlite3.Row = Depends(current_use
 
 @app.get("/connections", response_model=List[ConnectionOut])
 def connections(user: sqlite3.Row = Depends(current_user)):
-    """People who liked you back."""
-    return [
-        ConnectionOut(
-            user_id=r["id"],
-            name=r["name"],
-            age=r["age"],
-            city=r["city"],
-            score=m.score,
-            reasons=m.reasons,
-            matched_at=r["matched_at"],
+    out = []
+    for r, m in service.connections(user):
+        rev = _reveal_state(user["id"], r["id"])
+        out.append(
+            ConnectionOut(
+                user_id=r["id"],
+                name=r["name"],
+                age=r["age"],
+                city=r["city"],
+                score=m.score,
+                reasons=m.reasons,
+                matched_at=r["matched_at"],
+                i_opted_in_reveal=rev["i_opted_in"],
+                they_opted_in_reveal=rev["they_opted_in"],
+                mutual_revealed=rev["mutual_revealed"],
+            )
         )
-        for r, m in service.connections(user)
-    ]
+    return out
+
+
+@app.post("/connections/{target_id}/reveal")
+def toggle_reveal(target_id: int, user: sqlite3.Row = Depends(current_user)):
+    """Soul Mode two-yes photo reveal opt-in for a mutual match."""
+    if not db.is_mutual(user["id"], target_id):
+        raise HTTPException(403, "Photo reveal is only available for mutual matches.")
+    _init_reveal_table()
+    now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    with db.conn() as c:
+        c.execute(
+            "INSERT OR IGNORE INTO soul_reveals (user_id, target_id, created_at) VALUES (?, ?, ?)",
+            (user["id"], target_id, now),
+        )
+    return _reveal_state(user["id"], target_id)
 
 
 # ------------------------------------------------------------------ face resemblance (opt-in, biometric)
@@ -407,8 +448,6 @@ def face_enroll(
     consent: bool = Form(False),
     user: sqlite3.Row = Depends(current_user),
 ):
-    """Opt in to face-resemblance. The photo is analysed in memory and discarded; only an encrypted
-    embedding is kept. Requires explicit consent."""
     data = photo.file.read(face.MAX_IMAGE_BYTES + 1)
     try:
         return face_service.enroll(user["id"], data, consent)
@@ -422,12 +461,11 @@ def face_enroll(
 
 @app.delete("/me/face")
 def face_delete(user: sqlite3.Row = Depends(current_user)):
-    """Withdraw consent: permanently deletes your face data."""
     face_service.delete(user["id"])
     return {"deleted": True}
 
 
-# ------------------------------------------------------------------ AI match coach & ADK concierge (opt-in)
+# ------------------------------------------------------------------ AI match coach & ADK concierge
 log = logging.getLogger("ai")
 
 
@@ -451,7 +489,6 @@ def ai_status(user: sqlite3.Row = Depends(current_user)):
 
 @app.put("/me/ai")
 def ai_set(body: AIConsentIn, user: sqlite3.Row = Depends(current_user)):
-    """Opt in/out. Turning it off also deletes saved AI results for your matches."""
     db.set_ai_consent(user["id"], body.enabled)
     return {
         "available": ai_assistant.is_configured(),
@@ -462,7 +499,6 @@ def ai_set(body: AIConsentIn, user: sqlite3.Row = Depends(current_user)):
 
 @app.get("/ai/coach/{target_id}")
 def ai_coach(target_id: int, refresh: bool = False, user: sqlite3.Row = Depends(current_user)):
-    """Summary + talking points for a candidate; conversation starters too if you matched mutually."""
     if not ai_assistant.is_configured():
         raise HTTPException(503, "The AI helper is not set up on this server.")
     try:
@@ -476,13 +512,12 @@ def ai_coach(target_id: int, refresh: bool = False, user: sqlite3.Row = Depends(
     except ai_service.LimitReached as e:
         raise HTTPException(429, str(e))
     except ai_assistant.AIError as e:
-        log.warning("AI error: %s", e.detail)  # technical detail stays in server logs
+        log.warning("AI error: %s", e.detail)
         raise HTTPException(502, e.user_message)
 
 
 @app.post("/ai/chat")
 async def ai_chat(body: AgentChatIn, user: sqlite3.Row = Depends(current_user)):
-    """Multi-turn ADK concierge: values onboarding via chat, date planning, and friction coaching."""
     if not _adk_ready():
         raise HTTPException(503, "The ADK AI concierge is not set up on this server.")
     if not db.get_ai_consent(user["id"]):
@@ -506,7 +541,6 @@ def suggestions(
     limit: int = Query(6, ge=1, le=12),
     user: sqlite3.Row = Depends(current_user),
 ):
-    """Date ideas for you, or for you + a MUTUAL match (their answers are only used to rank; never shown)."""
     answers = [json.loads(user["answers"])]
     if match_id is not None:
         if not db.is_mutual(user["id"], match_id):
@@ -517,7 +551,7 @@ def suggestions(
     return out
 
 
-# ------------------------------------------------------------------ dating safety tracker
+# ------------------------------------------------------------------ Guardian safety tracker
 class ContactIn(BaseModel):
     name: str
     email: Optional[str] = None
@@ -624,7 +658,6 @@ def dates_cancel(date_id: int, user: sqlite3.Row = Depends(current_user)):
 
 @app.get("/safety/share/{token}")
 def safety_share(token: str):
-    """PUBLIC read-only tracker for trusted contacts. First names only."""
     try:
         return safety_service.share_view(token)
     except safety_service.NotFound as e:
