@@ -1,5 +1,5 @@
 """
-Look & feel for the Streamlit app: CSS, hero art and small HTML components (Black / Dark theme).
+Look & feel for Chance: CSS, hero art and small HTML components (Black / Dark theme).
 
 SECURITY: every piece of user-provided text goes through esc() before it is placed in HTML.
 All components return a single-line HTML string (no blank lines, no indentation), which is what
@@ -79,6 +79,7 @@ p, label, .stMarkdown, .stCaption{color:#e6d8df;}
 .mn-ribbon{position:absolute;top:-12px;right:22px;background:linear-gradient(135deg,#ff3d6e,#ff7a59);color:#fff;font-size:12px;font-weight:600;padding:5px 14px;border-radius:999px;box-shadow:0 6px 16px rgba(255,61,110,.45);}
 .mn-row{display:flex;align-items:center;gap:16px;}
 .mn-avatar{flex:0 0 auto;display:flex;align-items:center;justify-content:center;border-radius:50%;color:#fff;font-weight:700;box-shadow:0 8px 20px rgba(0,0,0,.45);border:3px solid #1e1e24;}
+.mn-avatar.soul{background:radial-gradient(circle at 30% 30%,rgba(255,61,110,.45),rgba(20,20,28,.95)) !important;border:2px dashed rgba(255,154,90,.65);backdrop-filter:blur(8px);}
 .mn-name{font-family:'Playfair Display',serif;font-size:22px;font-weight:700;color:#fff4f7;}
 .mn-sub{font-size:13px;color:var(--muted);}
 .mn-ring{--p:70;flex:0 0 auto;width:74px;height:74px;border-radius:50%;display:grid;place-items:center;background:conic-gradient(var(--rose) calc(var(--p)*1%),#2a1c24 0);}
@@ -97,6 +98,7 @@ p, label, .stMarkdown, .stCaption{color:#e6d8df;}
 .mn-place{border-radius:24px;overflow:hidden;background:var(--card);border:1px solid var(--border);box-shadow:0 12px 30px rgba(0,0,0,.6);margin:12px 0 6px;}
 .mn-place .banner{height:96px;display:flex;align-items:center;justify-content:center;font-size:46px;position:relative;}
 .mn-place .price{position:absolute;right:12px;top:10px;background:rgba(10,10,14,.85);color:#fff4f7;border:1px solid rgba(255,255,255,.15);font-size:12px;font-weight:600;padding:3px 10px;border-radius:999px;}
+.mn-place .partner{position:absolute;left:12px;top:10px;background:rgba(31,179,107,.92);color:#041b10;font-size:11px;font-weight:700;padding:3px 10px;border-radius:999px;}
 .mn-place .body{padding:14px 18px 16px;} .mn-place h4{margin:0 0 2px;font-family:'Playfair Display',serif;font-size:19px;color:#fff4f7;}
 .mn-place p{font-size:13.5px;color:var(--muted);margin:6px 0 0;}
 .mn-status{border-radius:22px;padding:18px 22px;margin:10px 0;border-left:8px solid;}
@@ -156,7 +158,10 @@ def initials(name: str) -> str:
     return (parts[0][0] + (parts[1][0] if len(parts) > 1 else "")).upper() if parts else "?"
 
 
-def avatar(name: str, seed: int = 0, size: int = 64) -> str:
+def avatar(name: str, seed: int = 0, size: int = 64, soul_hidden: bool = False) -> str:
+    if soul_hidden:
+        return (f'<div class="mn-avatar soul" style="width:{size}px;height:{size}px;font-size:{int(size * .40)}px"'
+                f' title="Soul Mode ON — Photo hidden until mutual reveal">🫧</div>')
     a, b = AVATAR_GRADIENTS[int(seed) % len(AVATAR_GRADIENTS)]
     return (f'<div class="mn-avatar" style="width:{size}px;height:{size}px;font-size:{int(size * .36)}px;'
             f'background:linear-gradient(135deg,{a},{b})">{esc(initials(name))}</div>')
@@ -182,11 +187,12 @@ def bars(dims: dict) -> str:
 
 def profile_card(name, age, city, score, seed=0, reasons=(), friction=(), resemblance=None, dims=None,
                  ribbon=None, extra_line="") -> str:
+    soul_hidden = bool(ribbon and "Photo Hidden" in str(ribbon))
     res_chip = (chips([f"{str(resemblance).title()} facial resemblance"], "info", "🪞 ") if resemblance else "")
     details = (f'<details class="mn-details"><summary>See the breakdown</summary>{bars(dims)}</details>' if dims else "")
     rib = f'<div class="mn-ribbon">{esc(ribbon)}</div>' if ribbon else ""
     sub = f"{esc(str(city).title())}" + (f" · {esc(extra_line)}" if extra_line else "")
-    return H(f'<div class="mn-card{" match" if ribbon else ""}">{rib}<div class="mn-row">{avatar(name, seed)}'
+    return H(f'<div class="mn-card{" match" if ribbon else ""}">{rib}<div class="mn-row">{avatar(name, seed, soul_hidden=soul_hidden)}'
              f'<div style="flex:1"><div class="mn-name">{esc(name)}, {esc(age)}</div><div class="mn-sub">📍 {sub}</div></div>'
              f'{ring(score)}</div><div>{chips(reasons, "good", "✓ ")}{chips(friction, "warn", "△ ")}{res_chip}</div>{details}</div>')
 
@@ -197,18 +203,32 @@ def feature_card(icon: str, title: str, text: str) -> str:
 
 def place_card(p: dict) -> str:
     a, b = KIND_GRADIENTS.get(p.get("kind", "idea"), KIND_GRADIENTS["idea"])
-    area = f" · {esc(p['area'])}" if p.get("area") else ""
+    emoji = p.get("emoji", "☕")
+    price = p.get("price_label") or p.get("price") or ""
+    area_val = p.get("neighborhood") or p.get("area") or ""
+    area = f" · {esc(area_val)}" if area_val else ""
+    best_time = p.get("vibe") or p.get("best_time") or p.get("category") or ""
+    blurb = p.get("description") or p.get("blurb") or ""
+    partner_badge = '<span class="partner">✅ Partner Venue</span>' if p.get("partner_venue") else ""
+    price_badge = f'<span class="price">{esc(price)}</span>' if price else ""
+    reasons = p.get("reasons") or []
     far = chips(["Far from the centre"], "grey", "🚗 ") if p.get("far") else ""
-    return H(f'<div class="mn-place"><div class="banner" style="background:linear-gradient(135deg,{a},{b})">{esc(p["emoji"])}'
-             f'<span class="price">{esc(p["price"])}</span></div><div class="body"><h4>{esc(p["name"])}</h4>'
-             f'<div class="mn-sub">{esc(p["best_time"])}{area}</div><p>{esc(p["blurb"])}</p>'
-             f'<div>{chips(p["reasons"], "love", "♥ ")}{far}</div></div></div>')
+    return H(f'<div class="mn-place"><div class="banner" style="background:linear-gradient(135deg,{a},{b})">{partner_badge}{esc(emoji)}'
+             f'{price_badge}</div><div class="body"><h4>{esc(p["name"])}</h4>'
+             f'<div class="mn-sub">{esc(best_time)}{area}</div><p>{esc(blurb)}</p>'
+             f'<div>{chips(reasons, "love", "♥ ")}{far}</div></div></div>')
 
 
 def event_chip(e: dict) -> str:
-    tag = (chips(["Happening now"], "good", "🎉 ") if e.get("happening_now") else chips(["Next month"], "info", "📅 "))
-    return H(f'<div class="mn-card" style="padding:14px 18px"><b>{esc(e["name"])}</b><div class="mn-sub">{esc(e["when"])}</div>'
-             f'<p style="margin:6px 0 0;font-size:13.5px;color:#b396a4">{esc(e["blurb"])}</p>{tag}</div>')
+    title = e.get("title") or e.get("name") or "Chance Event"
+    when = e.get("when", "")
+    where = f" · {e['where']}" if e.get("where") else ""
+    blurb = e.get("blurb", "")
+    tag_txt = e.get("tag") or ("Happening now" if e.get("happening_now") else "Partner Event")
+    tag_kind = "good" if e.get("happening_now") else "info"
+    blurb_html = f'<p style="margin:6px 0 0;font-size:13.5px;color:#b396a4">{esc(blurb)}</p>' if blurb else ""
+    return H(f'<div class="mn-card" style="padding:14px 18px"><b>{esc(title)}</b><div class="mn-sub">{esc(when)}{esc(where)}</div>'
+             f'{blurb_html}{chips([tag_txt], tag_kind, "🎉 ")}</div>')
 
 
 def status_card(kind: str, title: str, *lines: str) -> str:
@@ -217,5 +237,5 @@ def status_card(kind: str, title: str, *lines: str) -> str:
 
 
 def sos_banner() -> str:
-    return H('<div class="mn-sos"><b>In danger right now? Call 112</b> (national emergency number). '
-             'Police: 100 · Women helpline: 1091 / 181.</div>')
+    return H('<div class="mn-sos"><b>Guardian 24/7 Emergency Protocol · Call 112</b> (national emergency). '
+             'Police: 100 · Women Helpline: 1091 / 181.</div>')
