@@ -1,5 +1,8 @@
-"""Change the app name/tagline here or via APP_NAME / APP_TAGLINE in .env.""" # noqa: F401
+"""
+Brand identity aligned with Chance_Marketing_Deck.pptx.
+"""
 import os
 
-APP_NAME = os.environ.get("APP_NAME", "Manam")
-APP_TAGLINE = os.environ.get("APP_TAGLINE", "Where hearts and values meet")
+APP_NAME = os.environ.get("APP_NAME", "Chance")
+APP_TAGLINE = os.environ.get("APP_TAGLINE", "Take a chance on the person, not the profile.")
+APP_SUBTITLE = "Values first. Safe dates. Better plans."
